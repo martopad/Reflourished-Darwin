@@ -16,7 +16,7 @@ All under `out/linux-old` (or `$RFL_OUT`), named after the game version
 |---|---|
 | `PvZ2-Reflourished-<game>-Linux-x64.tar.gz` (+ `.sha256sums`) | `rfl-linux-window`, `rfl-linux-driver`, `rfl-launch.sh`, desktop entry, icon, `README-linux.txt` |
 | `PvZ2-Reflourished-<game>-Linux-x64-x86_64.AppImage` | the two binaries, the launcher, the desktop entry, the icon and `libSDL2-2.0.so.0` bundled from the compat environment (AppRun puts it first on the library path); no README |
-| `PvZ2-Reflourished-<game>-Linux-x64.flatpak` | the two binaries, the launcher, the desktop entry and the icon over `org.freedesktop.Platform` 24.08 — no README, no bundled SDL2 (the runtime's); `flatpak/io.github.oenderg.reflourished-darwin.yml` |
+| `PvZ2-Reflourished-<game>-Linux-x64.flatpak` | the two binaries, the launcher, the desktop entry and the icon over `org.freedesktop.Platform` 24.08 — no README, no bundled SDL2 (the runtime's); `flatpak/io.github.martopad.reflourished-darwin.yml` |
 
 **No game code ships.** The 1.3 GB OBB downloads from the mod's link on first
 launch and is checked (size + sha256 from `data/game-1.5.0.json`) before the game
@@ -92,8 +92,8 @@ gate (1) automatically for every release and the boot gate (2) only under
 
    (a display is not needed; `TL_FRAME_DIR` dumps frames for the window host).
 3. **Flatpak** — `flatpak install --user <bundle>`, the APK and OBB placed in
-   `~/.var/app/io.github.oenderg.reflourished-darwin/data/pvz2-reflourished-linux/`,
-   `flatpak run io.github.oenderg.reflourished-darwin` boots (the manifest's
+   `~/.var/app/io.github.martopad.reflourished-darwin/data/pvz2-reflourished-linux/`,
+   `flatpak run io.github.martopad.reflourished-darwin` boots (the manifest's
    `--share=network` is what lets the OBB verify inside the sandbox).
 
 Checksums: `out/linux-old/SHA256SUMS` (the tarball also carries its own
@@ -107,6 +107,15 @@ Flatpak bundle is installed from the release page (`flatpak install --user <file
 a Flathub submission would need the app rebuilt from source modules instead of the
 staged-binary manifest — a later step, deferred by the maintainer, as is the
 self-hosted-vs-Flathub decision itself.
+
+**The flatpak app-id is `io.github.martopad.reflourished-darwin`, and it is frozen.**
+The sandbox keeps player data under `~/.var/app/<app-id>/data/pvz2-reflourished-linux`,
+so changing the app-id after a release would orphan every save — the id is only
+free to change while nothing has shipped under the old one, which is why the rename
+from `io.github.oenderg.*` (upstream's, matching the iOS/Mac bundle ids) happened
+before the first release. The martopad namespace is this fork's own: a Flathub
+submission may never happen, and upstream may not want to own the Linux id. The
+iOS/Mac ids are governed by AGENTS.md and are not touched by any of this.
 
 ## Traps learned
 

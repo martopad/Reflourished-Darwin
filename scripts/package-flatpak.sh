@@ -34,7 +34,10 @@ REPO="$(mktemp -d "${TMPDIR:-/tmp}/flatpak-repo-XXXXXX")"
 # HOME on tmp (HOME=/tmp/fphome): bwrap inside flatpak-builder refuses every source under
 # the bind-mounted /home, the flatpak cache among them.
 ( cd "${TMPDIR:-/tmp}" && flatpak-builder --repo="$REPO" --force-clean --disable-rofiles-fuse "$BUILD" \
-    "$ROOT/flatpak/io.github.oenderg.reflourished-darwin.yml" )
+    "$ROOT/flatpak/io.github.martopad.reflourished-darwin.yml" )
+# The bundle's name must be the manifest's app-id: a bundle names the app it carries,
+# and `flatpak install` refuses a mismatch. The martopad namespace is this fork's own
+# (see the manifest's why-comment: changing it later would orphan players' saves).
 flatpak build-bundle "$REPO" "$OUT/PvZ2-Reflourished-${GAME_VERSION}-Linux-x64.flatpak" \
-    io.github.oenderg.reflourished-darwin
+    io.github.martopad.reflourished-darwin
 echo "packaged $OUT/PvZ2-Reflourished-${GAME_VERSION}-Linux-x64.flatpak"

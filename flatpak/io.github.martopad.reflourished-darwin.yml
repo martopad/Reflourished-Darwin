@@ -1,0 +1,33 @@
+# The Linux app-id lives in the martopad namespace, not upstream's: the maintainer may
+# never submit this to Flathub and upstream may not want to own that. The id is also
+# where the sandbox keeps player data (~/.var/app/<app-id>/data/pvz2-reflourished-linux),
+# so changing it after a release would orphan every save; safe only while nothing has
+# shipped under the old id, and never again after publishing. The iOS/Mac ids are a
+# separate rule (AGENTS.md) and stay untouched.
+app-id: io.github.martopad.reflourished-darwin
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: rfl-launch
+finish-args:
+  # The recompiler renders through the Deck's GPU: the render node and the session's
+  # display sockets, the same path the container build verified (docs/TARGET_STEAM_DECK.md).
+  - --device=dri
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+modules:
+  - name: reflourished
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 rfl-linux-window /app/bin/rfl-linux-window
+      - install -Dm755 rfl-linux-driver /app/bin/rfl-linux-driver
+      - install -Dm755 rfl-launch.sh /app/bin/rfl-launch
+      - install -Dm644 rfl-linux.desktop /app/share/applications/io.github.martopad.reflourished-darwin.desktop
+      # The desktop file's names are the tarball's; inside the flatpak the launcher is
+      # rfl-launch and the icon is the app id.
+      - sed -i -e 's|^Exec=rfl-launch.sh$|Exec=rfl-launch|' -e 's|^Icon=rfl$|Icon=io.github.martopad.reflourished-darwin|' /app/share/applications/io.github.martopad.reflourished-darwin.desktop
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/io.github.martopad.reflourished-darwin.png
+    sources:
+      - type: dir
+        path: _src
