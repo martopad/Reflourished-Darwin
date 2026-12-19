@@ -44,8 +44,9 @@ flatpak build-update-repo --generate-static-deltas --gpg-sign="$KEY" "$WORK/repo
 
 # 3. Sync into the checkout. --delete keeps stale deltas and refs out of the served
 #    tree; the excludes protect .git and the repo's local-only dirs (state/, tmp/)
-#    from it — rsync's --delete does not touch excluded paths.
-rsync -a --delete --exclude '.git/' --exclude 'state/' --exclude 'tmp/' "$WORK/repo/" "$CHECKOUT/"
+#    from it — rsync's --delete does not touch excluded paths — and .lock, ostree's
+#    transient lock, which is never part of the published tree.
+rsync -a --delete --exclude '.git/' --exclude 'state/' --exclude 'tmp/' --exclude '.lock' "$WORK/repo/" "$CHECKOUT/"
 
 # 4. The file-based add: the .flatpakrepo at the repo root carries the public key
 #    (GPGKey=) so `remote-add --from` verifies without a separate key import.
