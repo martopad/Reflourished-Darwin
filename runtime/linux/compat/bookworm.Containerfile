@@ -15,6 +15,8 @@ FROM docker.io/library/debian:bookworm-slim
 #  - patch: ScarletNX's CPMUtil applies patches to its bundled packages (CPMUtil.cmake:120);
 #  - make: the bundled OpenSSL (SNX_BUILD_GNUABI=ON) builds with its own Configure+make
 #    (cmake/openssl.cmake:14);
+#  - file, squashfs-tools: appimagetool requires `file` (and mksquashfs) when the
+#    compat tree's AppImage is packaged in here (scripts/package-appimage.sh).
 #  - pkg-config: the window link line (sdl2 wayland-egl wayland-client);
 #  - zlib1g-dev, libcurl4-openssl-dev: -lz and -lcurl (husk-tl-zip.c, husk-obb-linux.c);
 #  - libsdl2-dev, libwayland-dev, libegl-dev: the window host's headers (pvz2-linux.c;
@@ -24,7 +26,7 @@ FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         clang-19 libc6-dev libstdc++-12-dev \
-        ninja-build pkg-config git curl ca-certificates patch make \
+        ninja-build pkg-config git curl ca-certificates patch make file squashfs-tools \
         zlib1g-dev libcurl4-openssl-dev libsdl2-dev libwayland-dev libegl-dev uuid-dev \
  && rm -rf /var/lib/apt/lists/*
 
