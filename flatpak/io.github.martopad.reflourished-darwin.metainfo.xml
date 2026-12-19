@@ -9,11 +9,14 @@
      to the desktop file the manifest installs. The name/summary state the port is
      unofficial and unaffiliated with EA/PopCap on purpose: the app id and the repo are
      the fork's own, and no affiliation may be implied (AGENTS.md keeps the upstream
-     ids untouched for the same reason). -->
+     ids untouched for the same reason). project_license is GPL-2.0-or-later: the
+     first-party sources under runtime/ carry SPDX "GPL-2.0-or-later" headers, and
+     the repo's LICENSE text offers later versions; the bare GPLv2 text alone
+     cannot settle only-vs-later. -->
 <component type="desktop-application">
   <id>io.github.martopad.reflourished-darwin</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-2.0-only</project_license>
+  <project_license>GPL-2.0-or-later</project_license>
   <name>PvZ2 Reflourished (unofficial)</name>
   <summary>Unofficial native Linux port of PvZ2: Reflourished, not affiliated with EA or PopCap</summary>
   <description>
