@@ -1553,6 +1553,8 @@ static bool reloc_one(tl_lib *L, uint64_t r_offset, uint32_t type, uint32_t symi
         if (failed) { tl_log_line("ld: %s: cannot bind reloc type %u sym %u (%s)", L->name, type, symidx, sym_name(L, sym_at(L, symidx))); return false; }
         if (v == 1 && L->symcache) v = 0;
         *place = v + (type == R_ABS64 ? (uint64_t)addend : 0);
+        if (v != 0 && v < 0x100000)
+            tl_log_line("PROBE: %s: import %s bound to %#llx", L->name, sym_name(L, sym_at(L, symidx)), (unsigned long long)v);
         return true;
     }
     case R_IRELATIVE: {

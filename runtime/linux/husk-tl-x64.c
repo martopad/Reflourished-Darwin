@@ -312,6 +312,15 @@ bool tl_x64_open(char *err, size_t errlen)
 
 static uint64_t add_entry(entry e)
 {
+    /* The stub page must exist before the first import binds: binding happens while the loader
+     * relocates the game's libraries, and a host that forgets tl_x64_open (the Linux driver at
+     * first did) would get STUB_ADDR(i) = NULL + i*8 -- a near-NULL pointer written into the
+     * guest's GOT, which the guest then branches to. Opening here covers every path and is
+     * idempotent; the RWX region the page comes from is up before any library loads. */
+    if (!g_stubs) {
+        char oerr[256] = "";
+        if (!tl_x64_open(oerr, sizeof(oerr))) { tl_log_line("x64: the stub page could not be opened before an import binds: %s", oerr); return 0; }
+    }
     pthread_rwlock_wrlock(&g_lock);
     uint64_t at = 0;
     for (uint32_t i = 1; i < g_next; i++) {
@@ -714,11 +723,6 @@ bool tl_x64_translate(const char *cache_dir, char *err, size_t errlen)
     atomic_store(&g_progress_functions_total, 0);
     atomic_store(&g_progress_running, 1);
     remove_stale_copies();
-    /* The stub page must exist before the ranges are built: range 0 of the stub page is part of
-     * every translation, and the driver path reaches here without the host having called
-     * tl_x64_open (the Windows driver does, and so do both starttests). It is idempotent, and
-     * the RWX region it allocates from is up by the time translation runs. */
-    { char oerr[256] = ""; if (!tl_x64_open(oerr, sizeof(oerr))) { snprintf(err, errlen, "%s", oerr); return false; } }
     ranges R = { 0 };
     tl_ld_iterate(add_lib, &R);
     R.r[R.n++] = (struct snx_code_range){ .address = STUB_ADDR(0), .code = g_stubs, .size = STUB_PAGE };
