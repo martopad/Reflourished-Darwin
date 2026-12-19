@@ -7,6 +7,9 @@ runtime/third_party/
 __pycache__/
 scripts/dmg/art
 
+# flatpak/_src is regenerated staging (scripts/package-flatpak.sh stages the binaries there)
+flatpak/_src/
+
 # ANGLE DLLs come from the build-inputs draft (runtime/win/fetch-angle.sh), not git
 prebuilt/win-*/*
 !prebuilt/win-*/README.md

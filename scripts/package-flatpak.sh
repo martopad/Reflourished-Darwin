@@ -1,0 +1,40 @@
+#!/bin/bash
+# Package the Flatpak: stage the built binaries and launcher, build against the freedesktop
+# runtime, then bundle a .flatpak the player installs with `flatpak install --user`.
+#   scripts/package-flatpak.sh <out-dir>
+# The manifest's sources are a staged dir on purpose: this is the self-hosted path (a
+# bundle on GitHub Releases, installable on the Deck and visible in Discover once added as
+# a remote or installed by file). A Flathub submission needs the same app built from
+# source modules instead -- a later step, not this one.
+set -euo pipefail
+[ "$#" = 1 ] || { echo "usage: $0 <out-dir>" >&2; exit 2; }
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/app-version.sh"
+OUT="$1"; mkdir -p "$OUT"
+SRC="$ROOT/flatpak/_src"
+COMPAT="${RFL_OUT:-$ROOT/out/linux}"
+rm -rf "$SRC"
+mkdir -p "$SRC"
+cp "$COMPAT/rfl-linux-window" "$COMPAT/rfl-linux-driver" "$SRC/"
+cp "$ROOT/scripts/rfl-launch.sh" "$SRC/"
+cp "$ROOT/scripts/rfl-linux.desktop" "$SRC/"
+cp "$ROOT/docs/banner/icon.png" "$SRC/icon.png"
+
+# The scratch build tree goes to tmp, not next to the bundle: flatpak-builder's bwrap
+# refused the bind-mounted /home path on the container build (the repo and the bundle
+# below stay under out/).
+BUILD="$(mktemp -d "${TMPDIR:-/tmp}/flatpak-build-XXXXXX")"
+# The repo is intermediate and the export sandbox binds it too, so it lives on tmp with
+# the build dir; the bundle below is the artifact and stays under out/.
+REPO="$(mktemp -d "${TMPDIR:-/tmp}/flatpak-repo-XXXXXX")"
+# --disable-rofiles-fuse: the read-only overlay flatpak-builder likes to use is bindfs,
+# which needs /dev/fuse; the container build has none.
+# Run from tmp: flatpak-builder keeps its state dir in the CWD and insists it shares a
+# filesystem with the build dir. On the pvz2-build container, run the script itself with
+# HOME on tmp (HOME=/tmp/fphome): bwrap inside flatpak-builder refuses every source under
+# the bind-mounted /home, the flatpak cache among them.
+( cd "${TMPDIR:-/tmp}" && flatpak-builder --repo="$REPO" --force-clean --disable-rofiles-fuse "$BUILD" \
+    "$ROOT/flatpak/io.github.oenderg.reflourished-darwin.yml" )
+flatpak build-bundle "$REPO" "$OUT/PvZ2-Reflourished-${GAME_VERSION}-Linux-x64.flatpak" \
+    io.github.oenderg.reflourished-darwin
+echo "packaged $OUT/PvZ2-Reflourished-${GAME_VERSION}-Linux-x64.flatpak"
