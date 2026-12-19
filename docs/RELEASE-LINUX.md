@@ -1,0 +1,144 @@
+# Releasing Linux x64
+
+The Linux x64 release is cut by hand on the build machine — the GitHub Actions flow in
+[RELEASING.md](RELEASING.md) covers iPhone, iPad, Mac and Windows, not Linux — and
+`scripts/release-linux.sh` is its single entry point: compat build, the three
+artifacts, the floor gates, the checksums. This note is the process: what ships,
+the glibc floor and why, the commands, the verification gates and the publishing
+path. The Deck's hardware profile lives in [TARGET_STEAM_DECK.md](TARGET_STEAM_DECK.md).
+
+## The artifacts
+
+All under `out/linux-old` (or `$RFL_OUT`), named after the game version
+(`data/game-1.5.0.json`), plus `SHA256SUMS` covering the three:
+
+| File | What it is |
+|---|---|
+| `PvZ2-Reflourished-<game>-Linux-x64.tar.gz` (+ `.sha256sums`) | `rfl-linux-window`, `rfl-linux-driver`, `rfl-launch.sh`, desktop entry, icon, `README-linux.txt` |
+| `PvZ2-Reflourished-<game>-Linux-x64-x86_64.AppImage` | the same, plus `libSDL2-2.0.so.0` bundled from the compat environment (AppRun puts it first on the library path) |
+| `PvZ2-Reflourished-<game>-Linux-x64.flatpak` | the same over `org.freedesktop.Platform` 24.08 (`flatpak/io.github.oenderg.reflourished-darwin.yml`) |
+
+**No game code ships.** The 1.3 GB OBB downloads from the mod's link on first
+launch and is checked (size + sha256 from `data/game-1.5.0.json`) before the game
+starts (`husk-obb-linux.c`); the APK comes from the player, passed to the launcher
+as argv, `TL_APK`, `reflourished.apk` in the data dir (the flatpak way — a flatpak
+app gets no argv), or the download the launcher refuses without. Wayland, EGL and
+glibc stay the system's in the AppImage: bundling them is what would cross the
+floor below.
+
+## The glibc floor and the compat builder
+
+Release binaries must reference **no GLIBC symbol newer than 2.36** — the oldest
+glibc the supported targets carry (the Deck generation; see the floor note in
+TARGET_STEAM_DECK.md). A binary built on a newer distro can happen to avoid newer
+symbols and happen to run; that luck is not a release. So the release binaries are
+built against Debian bookworm (glibc 2.36) in a container the main box rebuilds
+reproducibly:
+
+- `runtime/linux/compat/bookworm.Containerfile` — `debian:bookworm-slim` +
+  `clang-19` (bookworm's own repo; the default clang-14 cannot compile ScarletNX's
+  C++23) + the `-dev` packages the link line and includes need + `patch` and `make`
+  (ScarletNX's bundled yyjson/OpenSSL builds) + `file` and `squashfs-tools`
+  (appimagetool). cmake 3.31.6 comes from the version-pinned official tarball:
+  bookworm main has only 3.25.1, bookworm-backports' 3.31.6 currently drags in a
+  trixie-built `libcurl4` that collides with bookworm's curl, and apt.kitware.com
+  publishes no bookworm dist.
+- `scripts/build-linux-compat.sh` — builds/reuses the image (`localhost/pvz2-compat-bookworm:1`),
+  `podman run --rm` with the repo bind-mounted, `RFL_OUT=out/linux-old`,
+  `TL_LINUX_CC`/`TL_SNX_CC`/`TL_SNX_CXX` = clang-19/clang++-19, builds both hosts;
+  `--fresh` for from-scratch. Rootless podman maps the outputs to the invoking
+  user; the script chowns anything foreign-owned anyway.
+
+The binaries that come out of it are the ones all three artifacts package.
+
+## Cutting a release
+
+    scripts/release-linux.sh              # build + package + gate + checksum
+    scripts/release-linux.sh --skip-build # package what is already in RFL_OUT
+    RFL_SMOKE_APK=<apk> RFL_SMOKE_DATA=<data-dir> scripts/release-linux.sh --smoke
+
+The individual steps, for when one of them is the thing being fixed:
+
+    scripts/build-linux-compat.sh                                   # compat build
+    RFL_OUT=$PWD/out/linux-old scripts/package-linux.sh out/linux-old
+    podman run --rm -v "$PWD:$PWD" -w "$PWD" -e RFL_OUT="$PWD/out/linux-old" \
+        localhost/pvz2-compat-bookworm:1 bash scripts/package-appimage.sh "$PWD/out/linux-old"
+    RFL_OUT=$PWD/out/linux-old scripts/package-flatpak.sh out/linux-old
+
+The AppImage step runs **inside the compat container** on purpose: `package-appimage.sh`
+takes `libSDL2-2.0.so.0` from the system (via `pkg-config`'s libdir), and the
+build machine's own SDL2 carries that machine's glibc ceiling, not the floor's.
+Inside the container it bundles bookworm's real SDL2 (2.26.x) — not `sdl2-compat`,
+which would drag `libxkbcommon`/`libdecor` requirements along (the Arch trap in
+TARGET_STEAM_DECK.md). appimagetool runs as the container's root with
+`--appimage-extract-and-run` (no FUSE needed).
+
+## Verification gates
+
+A release is not cut until all of these pass; `release-linux.sh` runs the first two
+automatically (and `--smoke` the third):
+
+1. **Ceilings** — `objdump -T <bin> | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1`
+   is ≤ `2.36` for `rfl-linux-window`, `rfl-linux-driver` and the AppImage's
+   bundled `libSDL2-2.0.so.0`.
+2. **Boot** — the headless driver from the packaged tree, fresh data dir with the
+   verified OBB hardlinked under `sdcard/Android/obb/com.ea.game.pvz2_rfl/`,
+   reaches `driver: done. started=1` with frames on disk:
+
+        ./rfl-linux-driver "<apk>" <fresh-data-dir> <frames-dir>
+
+   (a display is not needed; `TL_FRAME_DIR` dumps frames for the window host).
+3. **Flatpak** — `flatpak install --user <bundle>`, the APK and OBB placed in
+   `~/.var/app/io.github.oenderg.reflourished-darwin/data/pvz2-reflourished-linux/`,
+   `flatpak run io.github.oenderg.reflourished-darwin` boots (the manifest's
+   `--share=network` is what lets the OBB verify inside the sandbox).
+
+Checksums: `out/linux-old/SHA256SUMS` (the tarball also carries its own
+`.sha256sums`).
+
+## Publishing
+
+Self-hosted for now: a GitHub Release on the fork (tag `v<VERSION>`) with the three
+artifacts, `SHA256SUMS` and the release notes in the style of RELEASING.md. The
+Flatpak bundle is installed from the release page (`flatpak install --user <file>`);
+a Flathub submission would need the app rebuilt from source modules instead of the
+staged-binary manifest — a later step, deferred by the maintainer, as is the
+self-hosted-vs-Flathub decision itself.
+
+## Traps learned
+
+- **appimagetool**: needs root or FUSE; in the compat container it runs as root with
+  `--appimage-extract-and-run`. Slim images lack `file`, which appimagetool requires.
+- **Host SDL2 ceiling**: the build machine's SDL2 is newer-glibc than the floor;
+  only the container's may be bundled.
+- **flatpak-builder**: wants `org.freedesktop.Sdk` *and* `org.freedesktop.Platform`
+  at the manifest's `runtime-version` installed (`flatpak install --user`), and its
+  bwrap refuses sources under a bind-mounted `/home` — `package-flatpak.sh` builds
+  from tmp dirs for that reason (inside a container, `HOME` on tmp as well).
+- **podman ownership**: rootless podman writes outputs as the invoking user; a
+  rootful run leaves subuid-owned files that block `rm -rf` (the helper chowns).
+- **The OBB**: a local copy is not necessarily *the* OBB — check size and sha256
+  against `data/game-1.5.0.json` (the workspace copy once turned out to be a
+  different build); `TL_PVZ2_OBB_URLS` overrides the download source.
+- **emerge** takes no `-y`; `yes | sudo emerge --autounmask-continue <pkg>` is the
+  non-interactive form (how `dev-util/flatpak-builder` got installed).
+
+## Parked: a non-deterministic startup segfault
+
+Parked by the maintainer, evidence kept so it is not re-derived: a layout-dependent
+crash in the compat binary, first present, same instruction page offset in both
+crash logs right after the first `egl: swap` line, fault addresses differing
+(`nil` in the flatpak sandbox, one outside it). The same binary later ran clean
+5/5 outside the sandbox, clean in the flatpak, and clean 3/3 after a rebuild;
+`setarch -R` (ASLR off) ran clean too. `TL_DIRECT` is a compile-time address, so
+the strlcpy-dlsym hypothesis is dead; gdb stalls the JIT; valgrind cannot read the
+DWARF5 the JIT needs. Memory pressure was not confirmed. A crash-handler diagnostic
+was tried and reverted. If a release ever ships a binary that crashes at startup,
+this is the first thread to pull.
+
+## What stays open
+
+- The flatpak repo decision (self-hosted bundle vs Flathub source-module manifest) —
+  the manifest in `flatpak/` is the self-hosted path.
+- Deck UX verification only: controller path, PipeWire audio ear-check,
+  suspend/resume lifecycle, flatpak-under-Steam display access (gamescope socket).
