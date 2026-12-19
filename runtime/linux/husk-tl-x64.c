@@ -238,12 +238,31 @@ static void on_undef(CPU *c, uint64_t pc, uint32_t word)
                 lib ? lib : "?", sym ? sym : "?", (unsigned long long)c->x[30]);
     /* the bytes around it: a zero word in a VTT or padding (data the guest's own control flow reached)
      * classifies as a guest-side artifact, a non-zero word as a translation gap worth chasing. The guest
-     * address is the host address (the single RWX view), so this reads guest memory directly. */
-    uint8_t b[32];
-    memcpy(b, (const void *)(uintptr_t)(pc - 8), 32);
+     * address is the host address (the single RWX view), so this reads guest memory directly. A pc below
+     * the first readable page (0, a call through a NULL pointer) has nothing to read, and reading it
+     * would fault the diagnostic itself. */
+    uint8_t b[32] = {0};
+    if (pc >= 8) memcpy(b, (const void *)(uintptr_t)(pc - 8), 32);
     tl_log_line("x64:   bytes at %#llx-8: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x ... %02x %02x %02x %02x",
                 (unsigned long long)(pc - 8), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
                 b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[28], b[29], b[30], b[31]);
+    /* the full guest register state at the first fault: the call that got here and the values it used are the
+     * evidence for what corrupted control flow */
+    static int undef_dumped;
+    if (!undef_dumped++) {
+        tl_log_line("x64:   regs x0-7:  %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx",
+                    (unsigned)c->x[0], (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2],
+                    (unsigned long long)c->x[3], (unsigned long long)c->x[4], (unsigned long long)c->x[5], (unsigned long long)c->x[6], (unsigned long long)c->x[7]);
+        tl_log_line("x64:   regs x8-15: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx",
+                    (unsigned long long)c->x[8], (unsigned long long)c->x[9], (unsigned long long)c->x[10], (unsigned long long)c->x[11],
+                    (unsigned long long)c->x[12], (unsigned long long)c->x[13], (unsigned long long)c->x[14], (unsigned long long)c->x[15]);
+        tl_log_line("x64:   regs x16-23: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx",
+                    (unsigned long long)c->x[16], (unsigned long long)c->x[17], (unsigned long long)c->x[18], (unsigned long long)c->x[19],
+                    (unsigned long long)c->x[20], (unsigned long long)c->x[21], (unsigned long long)c->x[22], (unsigned long long)c->x[23]);
+        tl_log_line("x64:   regs x24-31: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx",
+                    (unsigned long long)c->x[24], (unsigned long long)c->x[25], (unsigned long long)c->x[26], (unsigned long long)c->x[27],
+                    (unsigned long long)c->x[28], (unsigned long long)c->x[29], (unsigned long long)c->x[30], (unsigned long long)c->x[31]);
+    }
     c->pc = g_stop;
 }
 
@@ -557,6 +576,18 @@ static int g_thunk_page_count;
 void *tl_x64_host_fn(uint64_t pc, const char *sig)
 {
     if (!pc) return NULL;
+    /* The first host->guest entries, named: the depth-1 call that starts the game running is the
+     * entry point to audit when the run goes wrong right after translation. */
+    {
+        static int logged;
+        if (logged < 24) {
+            logged++;
+            const char *lib = NULL; const void *sa = NULL;
+            const char *sym = tl_ld_symbol_at((const void *)(uintptr_t)pc, &lib, &sa);
+            tl_log_line("x64: host entry #%d: pc %#llx sig %s (%s %s)", logged, (unsigned long long)pc, sig ? sig : "?",
+                        lib ? lib : "?", sym ? sym : "?");
+        }
+    }
     static struct { uint64_t pc; const char *sig; void *fn; } cache[4096];
     static int n;
     static uint8_t *page; static size_t used = THUNK_PAGE;

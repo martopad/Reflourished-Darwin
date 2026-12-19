@@ -380,11 +380,14 @@ static int b_rename(const char *a, const char *b)
 
 /* ----------------------------------------------------------- _chk variants */
 
+/* The _chk family: bionic aborts when n exceeds the destination's capacity. The glue logs the violation
+ * with the faulting size, because a size that is a JNI version (0x10006) or otherwise impossible names
+ * the caller that confused a value for a length; the guest registers come from the crash dump. */
 static void chk_fail(const char *what) { tl_log_line("bionic: %s: buffer overflow detected", what); abort(); }
-static void *b___memcpy_chk(void *d, const void *s, size_t n, size_t dl) { if (n > dl) chk_fail("__memcpy_chk"); return memcpy(d, s, n); }
-static void *b___memmove_chk(void *d, const void *s, size_t n, size_t dl) { if (n > dl) chk_fail("__memmove_chk"); return memmove(d, s, n); }
-static void *b___memset_chk(void *d, int c, size_t n, size_t dl) { if (n > dl) chk_fail("__memset_chk"); return memset(d, c, n); }
-static size_t b___strlen_chk(const char *s, size_t dl) { size_t n = strlen(s); if (n >= dl) chk_fail("__strlen_chk"); return n; }
+static void *b___memcpy_chk(void *d, const void *s, size_t n, size_t dl) { if (n > dl) { tl_log_line("bionic: __memcpy_chk: n %zu > capacity %zu", n, dl); chk_fail("__memcpy_chk"); } return memcpy(d, s, n); }
+static void *b___memmove_chk(void *d, const void *s, size_t n, size_t dl) { if (n > dl) { tl_log_line("bionic: __memmove_chk: n %zu > capacity %zu", n, dl); chk_fail("__memmove_chk"); } return memmove(d, s, n); }
+static void *b___memset_chk(void *d, int c, size_t n, size_t dl) { if (n > dl) { tl_log_line("bionic: __memset_chk: n %zu > capacity %zu", n, dl); chk_fail("__memset_chk"); } return memset(d, c, n); }
+static size_t b___strlen_chk(const char *s, size_t dl) { size_t n = strlen(s); if (n >= dl) { tl_log_line("bionic: __strlen_chk: n %zu >= capacity %zu", n, dl); chk_fail("__strlen_chk"); } return n; }
 /* bionic's __strchr_chk: the scan stops at the end of the buffer, so a character that
  * is not in it is a fatal error and not a miss. */
 static char *b_strchr_chk(const char *s, int c, size_t s_len)
