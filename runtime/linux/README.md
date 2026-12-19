@@ -92,14 +92,19 @@ is the Windows patch minus its two Windows-only hunks, so ScarletNX's per-entry 
 (SysV MXCSR is caller-saved). Phase 3 adds a Linux EGL branch in `husk-tl-egl.c` (native libEGL
 via dlopen, headless pbuffer first, X11 display as the working fallback) and a headless driver
 (`runtime/linux/linux-driver.c`) that runs the real game: the GL imports resolve through EGL
-(one unresolved import left, `pthread_attr_setstack`, down from 57), translation succeeds (the
-stub page is opened by `tl_x64_translate` now, so the driver path is not rejected), and 104702
-functions translate. The driver's deepest point is the game's start-up: after translation the
-guest begins running and calls a near-NULL address (`undefined instruction ... at 0xa88`, the
-caller in libc++_shared code) before any frame is drawn — a guest-side bad pointer in the game's
-start-up, not an import or EGL blocker, so the first frame is not reached yet. Phase 4 must find
-why the game's start-up calls 0xa88 (a NULL function pointer or a libRFLib hook trampoline) and
-get it to the activity loop and a rendered frame.
+(one unresolved import left, `pthread_attr_setstack`, down from 57), translation succeeds, and
+104702 functions translate. The first start-up crash (`undefined instruction ... at 0xa88`) was a
+glue bug, now fixed: the driver path reached the loader without `tl_x64_open`, so `add_entry`
+returned `STUB_ADDR(i) = NULL + i*8` and the 337th import bound to `0xa88` (= 337 * 8) in the
+guest's GOT. `add_entry` now opens the stub page itself. With that fixed the driver reaches
+further but still stops deterministically in the game's start-up, before any frame: guest control
+flow ends up executing libPVZ2's relocation data (the return address `0x5a00001a49d0` lies in
+`.rela.dyn`, vaddr `0x6c9d0`, far below `.text` at `0x53c000`), a call lands on 0, and the host's
+`memcpy` faults on a guest-bad pointer (`x0` holds a host address, `x2 = 0x10006`). The Phase 2
+gate stays green throughout (`JNI_OnLoad -> 0x10006/0x10004` + the callback smoke). Phase 4 must
+trace the branch that produced that return address (a code trace or single-step through the first
+guest instructions after translation) to find which indirect call left the code path, and get the
+game to the activity loop and a rendered frame.
 
 Known gaps: the guest's own `setsockopt(SO_NOSIGPIPE)` reaches the Linux kernel as an unknown
 option and answers EINVAL (callers ignore the result; the runtime check belongs to the host
