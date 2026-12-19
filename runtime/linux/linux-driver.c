@@ -93,6 +93,14 @@ int main(int argc, char **argv)
     tl_jni_set_trace(getenv("TL_JNI_TRACE") ? atoi(getenv("TL_JNI_TRACE")) : 1);
     tl_log_line("driver: apk=%s data=%s frames=%s", apk, data, frames);
 
+    /* The game's data on first launch, as the window host does it: downloaded and
+     * checked before the runtime starts, so a headless run is reproducible too. */
+    int tl_obb_ensure(const char *, const char *);
+    if (tl_obb_ensure(data, apk) != 0) {
+        fprintf(stderr, "driver: no game data and the download failed: place the OBB under %s/sdcard/Android/obb/com.ea.game.pvz2_rfl/ or point TL_PVZ2_OBB_URLS at a link\n", data);
+        return 1;
+    }
+
     /* The native EGL sonames: the layer dlopens these and the guest's GL imports resolve
      * through them once a context exists. */
     tl_ga_config cfg = {

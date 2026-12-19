@@ -49,8 +49,9 @@ if [ "$target" = starttest ] || [ "$target" = driver ] || [ "$target" = window ]
     # The link line: the runtime's objects, then ScarletNX's recompiler libraries. The archive
     # order is the one the Windows x64 build uses (runtime/win/x64/build-x64.sh), inside one
     # group so the libraries' mutual references resolve. -lz -lpthread -ldl -lm are the host's own,
-    # for the runtime's zip handling, threads and dlopen path. The window host adds SDL2 and the
-    # Wayland client libraries (wl_egl_window_create; SDL itself is the window's backend).
+    # for the runtime's zip handling, threads and dlopen path, and -lcurl for the OBB downloader
+    # (husk-obb-linux.c; the runtime has no HTTP client of its own). The window host adds SDL2 and
+    # the Wayland client libraries (wl_egl_window_create; SDL itself is the window's backend).
     BIN="$OUT/rfl-linux-$target"
     SNX="$OUT/scarletnx/build/lib"
     HOST_LIBS=""
@@ -63,7 +64,7 @@ if [ "$target" = starttest ] || [ "$target" = driver ] || [ "$target" = window ]
         "$SNX/src/common/libsnx_recompiler_base.a" \
         "$SNX/src/gnuabi/gnuabi-arm-backend/libsnx_arm_rt.a" \
         "$SNX/src/gnuabi/gnuabi-arm-backend/libsnx_arm_decode.a" \
-        -Wl,--end-group -lz -lpthread -ldl -lm $HOST_LIBS \
+        -Wl,--end-group -lz -lpthread -ldl -lm -lcurl $HOST_LIBS \
         -o "$BIN"
     echo "linked $BIN ($n objects)"
 else

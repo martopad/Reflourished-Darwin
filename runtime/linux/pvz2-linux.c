@@ -226,6 +226,14 @@ int main(int argc, char **argv)
     tl_jni_set_trace(getenv("TL_JNI_TRACE") ? atoi(getenv("TL_JNI_TRACE")) : 1);
     tl_log_line("linux: window host: apk=%s data=%s (surface %dx%d, never resized)", apk, data, GAME_W, GAME_H);
 
+    /* The game's data (1.3 GB of OBB) on first launch: downloaded and checked before
+     * anything starts, so a slim install never boots into a game without its assets. */
+    int tl_obb_ensure(const char *, const char *);
+    if (tl_obb_ensure(data, apk) != 0) {
+        fprintf(stderr, "linux: no game data and the download failed: place %s/main.675.com.ea.game.pvz2_rfl.obb under %s/sdcard/Android/obb/com.ea.game.pvz2_rfl/ or point TL_PVZ2_OBB_URLS at a link\n", data, data);
+        return 1;
+    }
+
     /* The backend, decided before SDL_Init: the user's SDL_VIDEODRIVER wins outright;
      * otherwise Wayland where a session offers it and its EGL initializes, else X11. SDL
      * picks its video driver at init and prefers X11 whenever DISPLAY is set, so on a

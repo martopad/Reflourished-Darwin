@@ -15,7 +15,8 @@ LINUX_CORE="$H/tl-linux-compat.c $H/husk-tl-linux-standins.c $H/husk-tl-aot-linu
   $T/husk-tl-elf.c $T/husk-tl-zip.c $H/../tools/pvz2-standins.c"
 
 # The game: the driver and the host-agnostic pieces of it, as the Windows build's game group
-# carries them minus its Windows stand-ins. The Linux host (window, input, OBB download, audio,
-# update feed) comes in a later phase (runtime/linux/README.md, "Status"), where the Windows
+# carries them minus its Windows stand-ins. The Linux host's OBB download (husk-obb-linux.c,
+# the Windows port's husk-obb-win.c in POSIX) is in this group; window, input, audio and the
+# update feed come in a later phase (runtime/linux/README.md, "Status"), where the Windows
 # build's pvz2-windows.c and friends get their Linux counterparts.
-LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c"
+LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c $H/husk-obb-linux.c"
