@@ -6269,17 +6269,28 @@ static void *gl_main(void *arg)
         swapBuffers(dpy, surf);
         if (!atomic_load(&g_started)) {
             static double last, smooth_since;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
             /* Windows starts can reach MainMenu without querying the optional
              * prevent_load_game preference. LawnApp::ShowMainMenu (0x940210)
              * installs MainMenu at app +0xb00 after its constructor (0x6a3f84).
              * Its vtable identifies the object rather than treating any nonzero
-             * pointer as readiness. Still require two smooth seconds afterwards. */
+             * pointer as readiness. Still require two smooth seconds afterwards.
+             * Linux reads the same guest state for the same reason: its hosts have
+             * no config import to set the gate, and the guest's own MainMenu is the
+             * honest "past start-up" -- the addresses are the game's (1.5.0), not
+             * the host's, so the probe means the same thing on both. */
             if (!atomic_load(&g_save_gate_read)) {
                 uint64_t app = atomic_load(&g_app_object), menu = 0, vtable = 0;
+                /* The mach_vm search that fills g_app_object runs on the Mac only; the
+                 * other hosts reach the same object through the guest's own driver
+                 * global (the line-3096 path). The vtable check below still gates it. */
+                if (!app) app = (uint64_t)(uintptr_t)guest_app_object();
                 uint64_t expected = (uint64_t)(uintptr_t)tl_aot_guest_data_ptr_any(0x2388368);
-                if (app && expected && guest_read(app + 0xb00, &menu, sizeof menu) && menu &&
-                    guest_read(menu, &vtable, sizeof vtable) && vtable == expected) {
+                /* guest_read_bytes, not guest_read: the mach_vm reader is a stub off
+                 * the Mac, and every host here reads the guest's heap directly -- the
+                 * converted libraries run in this process (guest_read_bytes). */
+                if (app && expected && guest_read_bytes(app + 0xb00, &menu, sizeof menu) && menu &&
+                    guest_read_bytes(menu, &vtable, sizeof vtable) && vtable == expected) {
                     atomic_store(&g_save_gate_read, true);
                     tl_log_line("pvz2: startup gate: the guest has installed MainMenu (Windows)");
                 }
