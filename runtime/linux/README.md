@@ -80,7 +80,12 @@ and returns 0.
 
 Known gaps: the guest's own `setsockopt(SO_NOSIGPIPE)` reaches the Linux kernel as an unknown
 option and answers EINVAL (callers ignore the result; the runtime check belongs to the host
-phase); the loader's `TLS_OUT_OF_INDEXES` check for the virtual x18 slot is Darwin-only, so
-the log warns once per library that x18-using instructions will not be rewritten (the slot
-check belongs to Phase 2, with the recompiler). Not yet: the host glue (window, input, OBB
-download, audio, update feed), and anything a running game has to show.
+phase); the link emits a `DT_TEXTREL in a PIE` warning for the guest libraries, harmless
+because the single RWX view applies the guest's DT_TEXTREL relocations in place with no view
+trick (the loader parses the flag into `textrel` — `runtime/src/translation-layer/husk-tl-elf.c`
+— with no consumer in `runtime/src` yet); the virtual x18 slot probe has no Linux x86-64
+implementation — Windows answers it with `TLS_OUT_OF_INDEXES` (husk-tl-ld.c), Darwin with
+`pthread_key_create`, and the `#else` returns false — so the log warns once per library that
+x18-using instructions will not be rewritten (the slot check belongs to Phase 2, with
+pthread keys and the recompiler). Not yet: the host glue (window, input, OBB download, audio,
+update feed), and anything a running game has to show.

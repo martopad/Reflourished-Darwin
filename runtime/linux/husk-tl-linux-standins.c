@@ -125,6 +125,9 @@ void tl_cdn_fetch(const char *url, const char *method, const void *body, size_t 
     (void)method; (void)body; (void)length; (void)cache_path;
     if (completion) completion(token, NULL);
 }
+/* The header's contract is owned: Windows' stand-in returns a _strdup of the value (or of
+ * ""), and the driver's caller frees it (husk-tl-pvz2.c J_http_header), so the empty answer
+ * is a strdup like the rest. */
 char *tl_cdn_header(const tl_cdn_response *r, const char *key) { (void)r; (void)key; return strdup(""); }
 void tl_cdn_response_retain(tl_cdn_response *r) { if (r) r->refs++; }
 void tl_cdn_response_free(tl_cdn_response *r)

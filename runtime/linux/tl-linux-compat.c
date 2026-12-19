@@ -289,7 +289,15 @@ char *tl_strndup(const char *s, size_t n)
 typedef unsigned char uuid_t[16];
 void uuid_generate_random(uuid_t out)
 {
-    if (getrandom(out, 16, 0) != 16) for (int i = 0; i < 16; i++) out[i] = (unsigned char)(rand() & 0xff);
+    /* getrandom is the source; when it fails the device id becomes predictable, so the fallback
+     * says so once instead of answering silently, and seeds itself from pid and time rather
+     * than from rand()'s fixed default seed. */
+    if (getrandom(out, 16, 0) != 16) {
+        static int said;
+        if (!said) { said = 1; tl_log_line("uuid: getrandom failed; the device id will be predictable"); }
+        srandom((unsigned)(getpid() ^ (unsigned)time(NULL)));
+        for (int i = 0; i < 16; i++) out[i] = (unsigned char)(rand() & 0xff);
+    }
     out[6] = (unsigned char)((out[6] & 0x0F) | 0x40);
     out[8] = (unsigned char)((out[8] & 0x3F) | 0x80);
 }

@@ -43,8 +43,8 @@ done
 
 if [ "$target" = starttest ]; then
     # The link line: the runtime's objects, then ScarletNX's recompiler libraries. The archive
-    # order is the one the Windows x64 build uses (runtime/win/build-win.sh), inside one group
-    # so the libraries' mutual references resolve. The recompiler is not called by anything yet
+    # order is the one the Windows x64 build uses (runtime/win/x64/build-x64.sh), inside one
+    # group so the libraries' mutual references resolve. The recompiler is not called by anything yet
     # -- Phase 2 wires it in -- so its archives are inert here; -lz -lpthread -ldl -lm are the
     # host's own, for the runtime's zip handling, threads and dlopen path.
     SNX="$OUT/scarletnx/build/lib"

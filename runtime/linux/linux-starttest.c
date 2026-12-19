@@ -47,7 +47,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s <lib dir> [data dir]\n", argv[0]); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);
-    tl_set_data_dir(argc > 2 ? argv[2] : "/tmp/opencode/rfl-linux-data");
+    tl_set_data_dir(argc > 2 ? argv[2] : "out/linux/rfl-data");
     char err[200] = "";
     if (!tl_xmem_open((size_t)1536 << 20, err, sizeof(err))) { tl_log_line("start: no executable memory: %s", err); return 1; }
     tl_jni_init();
