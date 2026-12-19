@@ -44,6 +44,7 @@
 
 #include "husk-tl-pvz2.h"
 #include "husk-tl-egl.h"
+#include "husk-tl-jni.h"
 #include "pvz2-keys.h"
 
 void tl_log_line(const char *fmt, ...);
@@ -142,12 +143,15 @@ static void *tap_thread(void *arg)
      * reads, so the gate waits for a tap that only comes after it. Frames flowing at
      * a steady rate is the UI being live (the dialog is on screen by then), so the
      * wait is frames and time, with started as the early-out when it does fire. */
+    /* Live UI means frames flowing: the wait is frames and time only. An early tl_pvz2_started()
+     * is not liveness (the draw loop can report started before a frame has been presented), and
+     * breaking on it here made the re-check below skip the script on fast startups. */
     double t0 = now_s();
     for (int i = 0; i < 600; i++) {
-        if (atomic_load(&g_ready) && (tl_pvz2_started() || (tl_pvz2_frames() > 600 && now_s() - t0 > 20))) break;
+        if (atomic_load(&g_ready) && tl_pvz2_frames() > 600 && now_s() - t0 > 20) break;
         sleep_ms(500);
     }
-    if (!atomic_load(&g_ready) || (tl_pvz2_frames() < 600 && now_s() - t0 < 20)) {
+    if (!atomic_load(&g_ready) || !(tl_pvz2_frames() > 600 && now_s() - t0 > 20)) {
         tl_log_line("linux: tap script: the game never reached a live UI; skipping");
         return NULL;
     }
@@ -219,6 +223,7 @@ int main(int argc, char **argv)
     static const int faults[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
     for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) sigaction(faults[i], &sa, NULL);
     tl_set_data_dir(data);
+    tl_jni_set_trace(getenv("TL_JNI_TRACE") ? atoi(getenv("TL_JNI_TRACE")) : 1);
     tl_log_line("linux: window host: apk=%s data=%s (surface %dx%d, never resized)", apk, data, GAME_W, GAME_H);
 
     /* The backend, decided before SDL_Init: the user's SDL_VIDEODRIVER wins outright;

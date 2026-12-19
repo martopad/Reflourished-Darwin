@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 
 #include "husk-tl-pvz2.h"
+#include "husk-tl-jni.h"
 
 void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
@@ -89,6 +90,7 @@ int main(int argc, char **argv)
     static const int faults[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
     for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) sigaction(faults[i], &sa, NULL);
     tl_set_data_dir(data);
+    tl_jni_set_trace(getenv("TL_JNI_TRACE") ? atoi(getenv("TL_JNI_TRACE")) : 1);
     tl_log_line("driver: apk=%s data=%s frames=%s", apk, data, frames);
 
     /* The native EGL sonames: the layer dlopens these and the guest's GL imports resolve
