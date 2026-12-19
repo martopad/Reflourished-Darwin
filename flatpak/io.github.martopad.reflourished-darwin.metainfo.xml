@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream component for the Linux Flatpak: this file is what makes the app appear in
+     AppStream-based stores (KDE Discover, GNOME Software). flatpak-builder's
+     appstream-compose step reads /app/share/metainfo at build time and writes the
+     component into the remote's appstream/appstream2 branch; without it those branches
+     carried an empty <components/>, so the stores' "all applications" listed nothing
+     even though the app installed fine from the CLI. The id must match the manifest's
+     app-id exactly (stores key components by it), and <launchable> ties the store entry
+     to the desktop file the manifest installs. The name/summary state the port is
+     unofficial and unaffiliated with EA/PopCap on purpose: the app id and the repo are
+     the fork's own, and no affiliation may be implied (AGENTS.md keeps the upstream
+     ids untouched for the same reason). -->
+<component type="desktop-application">
+  <id>io.github.martopad.reflourished-darwin</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-only</project_license>
+  <name>PvZ2 Reflourished (unofficial)</name>
+  <summary>Unofficial native Linux port of PvZ2: Reflourished, not affiliated with EA or PopCap</summary>
+  <description>
+    <p>PvZ2: Reflourished is a fan-made modification for Plants vs. Zombies 2. This
+    Flatpak is an unofficial Linux x64 port that runs the converted game natively,
+    with no Android emulator and no JIT.</p>
+    <p>This project is not affiliated with, endorsed by, or associated with Electronic
+    Arts or PopCap Games. The port ships no game data: the player supplies their own
+    APK, and the mod's OBB downloads on first launch.</p>
+  </description>
+  <launchable type="desktop-id">io.github.martopad.reflourished-darwin.desktop</launchable>
+  <url type="homepage">https://github.com/martopad/Reflourished-Darwin/releases/tag/v1.5.7-linux-x64</url>
+  <categories>
+    <category>Game</category>
+  </categories>
+  <releases>
+    <release version="1.5.0" date="2026-12-19" type="stable">
+      <description>
+        <p>Game build 1.5.0 running natively on Linux x64 as a Flatpak, published on
+        the fork's self-hosted remote.</p>
+      </description>
+    </release>
+  </releases>
+</component>

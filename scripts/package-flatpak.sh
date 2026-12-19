@@ -19,6 +19,10 @@ cp "$COMPAT/rfl-linux-window" "$COMPAT/rfl-linux-driver" "$SRC/"
 cp "$ROOT/scripts/rfl-launch.sh" "$SRC/"
 cp "$ROOT/scripts/rfl-linux.desktop" "$SRC/"
 cp "$ROOT/docs/banner/icon.png" "$SRC/icon.png"
+# Staged beside the desktop file and icon: the manifest's dir source picks it up and
+# installs it to /app/share/metainfo, where appstream-compose reads it to fill the
+# remote's appstream branch -- without it the store catalogue stays empty.
+cp "$ROOT/flatpak/io.github.martopad.reflourished-darwin.metainfo.xml" "$SRC/"
 
 # The scratch build tree goes to tmp, not next to the bundle: flatpak-builder's bwrap
 # refused the bind-mounted /home path on the container build (the repo and the bundle

@@ -28,6 +28,16 @@ modules:
       # rfl-launch and the icon is the app id.
       - sed -i -e 's|^Exec=rfl-launch.sh$|Exec=rfl-launch|' -e 's|^Icon=rfl$|Icon=io.github.martopad.reflourished-darwin|' /app/share/applications/io.github.martopad.reflourished-darwin.desktop
       - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/io.github.martopad.reflourished-darwin.png
+      # The same icon at the two sizes Discover/GNOME Software pull for tiles and
+      # category views: appstream-compose maps /app/share/icons/hicolor/<size>/apps
+      # onto the remote's appstream branch icons/<size>/, so the sizes must exist here
+      # or the store entry has no tile image at those sizes.
+      - install -Dm644 icon.png /app/share/icons/hicolor/64x64/apps/io.github.martopad.reflourished-darwin.png
+      - install -Dm644 icon.png /app/share/icons/hicolor/128x128/apps/io.github.martopad.reflourished-darwin.png
+      # The AppStream component: without a metainfo file appstream-compose writes an
+      # empty <components/>, and AppStream-based stores (Discover, GNOME Software)
+      # list nothing from the remote no matter what the app branch carries.
+      - install -Dm644 io.github.martopad.reflourished-darwin.metainfo.xml /app/share/metainfo/io.github.martopad.reflourished-darwin.metainfo.xml
     sources:
       - type: dir
         path: _src
