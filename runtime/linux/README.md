@@ -23,9 +23,15 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
   force-included, the shared include paths, and ScarletNX's headers from the checkout below.
 - `build-scarletnx.sh <folder>` — fetches ScarletNX at the commit the Windows build pins
   (`c2057750a376efca3f983cdadb2c5ad6b060ab1f`), applies `runtime/win/x64/scarletnx/scarletnx.patch`,
-  and builds `scarletnx-recompiler` natively. The libraries land in `<folder>/build/lib/`.
-- `build-linux.sh <apk> [folder]` — the phase entry point: builds ScarletNX if needed, then the
-  runtime sources. Later phases add the loader and the host glue here.
+  and builds `scarletnx-recompiler` natively. The libraries land in
+  `<folder>/build/lib/src/gnuabi/gnuabi-recompiler/`.
+- `build-linux.sh` — the phase entry point, no arguments: builds the runtime sources first
+  (so a compile failure shows before the network is touched), ScarletNX last. Later phases add
+  the loader and the host glue here.
+- `husk-tl-linux-standins.c` — the Android framework pieces PvZ2 does not use and the
+  code-write emulation, answering "not here" the way `runtime/win/husk-tl-win-standins.c` does
+  for Windows (Linux's loader gives one RWX view, so the guest's stores need no emulation).
+  The aot stand-in comes with the loader phase.
 - `tl-linux-compat.c` — the Linux implementations of the Darwin calls the runtime makes that
   Linux answers differently (the role `runtime/win/tl-win-compat.c` plays for Windows).
 - `compat/` — the headers the runtime includes that Linux does not carry, in the same shape as
@@ -52,8 +58,10 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
 
 ## Status
 
-Phase 1 of the Linux port: the source list, the compile command, the compat layer, and
-ScarletNX at the pinned commit — all 43 sources in the list compile clean (`-fsyntax-only`), and
-`build-scarletnx.sh` produces `libscarletnx-recompiler.a` and `libsnx_recompiler_core.a`.
-Not yet: the host glue (`runtime/linux/`'s `husk-tl-aot-linux.c` equivalent), the loader,
-the link line, and anything a running game has to show.
+Phase 1 of the Linux port: the source list, the compile command, the compat layer, the
+stand-ins, and ScarletNX at the pinned commit — all 44 sources in the list compile clean
+(`-fsyntax-only`), and `build-scarletnx.sh` produces `libscarletnx-recompiler.a` and
+`libsnx_recompiler_core.a`. Known gaps: the guest's own `setsockopt(SO_NOSIGPIPE)` reaches the
+Linux kernel as an unknown option and answers EINVAL (callers ignore the result; the runtime
+check belongs to the host phase). Not yet: the host glue (the `husk-tl-aot-linux.c` equivalent
+and the aot stand-in), the loader, the link line, and anything a running game has to show.

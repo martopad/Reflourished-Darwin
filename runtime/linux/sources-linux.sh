@@ -4,15 +4,18 @@
 # those with its own husk-tl-bionic-win*). The Darwin-only files stay out, as they are out of
 # the Windows build too: the .m files (cdn, http, sensors, egl-pool, pvz2-level) have no Linux
 # stand-in yet, and husk-tl-aot.c, husk-tl-audio.c, husk-jit-arena.c, husk-console-host.c and
-# the dvm/jni extras the Windows list leaves out belong to paths the translating port does
-# not use.
-LINUX_CORE="$H/tl-linux-compat.c $N/husk-tl-ld.c $N/husk-tl-a64.c $N/husk-tl-xmem.c $N/husk-tl-jni.c $N/husk-tl-va.c $N/husk-tl-dexindex.c $N/husk-tl-dvm.c $N/husk-tl-dvm-natives.c $N/husk-tl-dvm-annotations.c $N/husk-tl-dvm-proxy.c $N/husk-tl-jni-hle.c $N/husk-tl-dvm-android.c $N/husk-tl-jni-gms.c $N/husk-tl-jni-input.c $N/husk-tl-jni-loop.c $N/husk-tl-jni-tls.c $N/husk-tl-dvm-gles10.c $N/husk-tl-dvm-gles10ext.c $N/husk-tl-dvm-gles11.c $N/husk-tl-dvm-gles11ext.c $N/husk-tl-dvm-gles20.c $N/husk-tl-dvm-gles30.c $N/husk-tl-dvm-gles31.c $N/husk-tl-dvm-gles32.c
+# the dvm/jni extras the Windows list leaves out are not here either. The codewrite calls
+# (husk-tl-bionic-io.c, husk-tl-pvz2.c, husk-tl-dvm-android.c) get their Linux stand-in in
+# husk-tl-linux-standins.c below; the aot calls the driver makes unconditionally (husk-tl-pvz2.c)
+# get theirs with the loader phase (Phase 1), the way Windows resolves them through
+# runtime/win/husk-tl-aot-win.c -- so the link waits on that, not on anything here.
+LINUX_CORE="$H/tl-linux-compat.c $H/husk-tl-linux-standins.c $N/husk-tl-ld.c $N/husk-tl-a64.c $N/husk-tl-xmem.c $N/husk-tl-jni.c $N/husk-tl-va.c $N/husk-tl-dexindex.c $N/husk-tl-dvm.c $N/husk-tl-dvm-natives.c $N/husk-tl-dvm-annotations.c $N/husk-tl-dvm-proxy.c $N/husk-tl-jni-hle.c $N/husk-tl-dvm-android.c $N/husk-tl-jni-gms.c $N/husk-tl-jni-input.c $N/husk-tl-jni-loop.c $N/husk-tl-jni-tls.c $N/husk-tl-dvm-gles10.c $N/husk-tl-dvm-gles10ext.c $N/husk-tl-dvm-gles11.c $N/husk-tl-dvm-gles11ext.c $N/husk-tl-dvm-gles20.c $N/husk-tl-dvm-gles30.c $N/husk-tl-dvm-gles31.c $N/husk-tl-dvm-gles32.c
   $N/husk-tl-bionic.c $N/husk-tl-bionic-cxx.c $N/husk-tl-bionic-io.c $N/husk-tl-bionic-ldbl.c $N/husk-tl-bionic-ndk.c $N/husk-tl-bionic-net.c $N/husk-tl-bionic-pthread.c $N/husk-tl-bionic-str.c $N/husk-tl-bionic-sys.c
   $N/husk-tl-gamepad.c $N/husk-tl-egl.c
   $T/husk-tl-elf.c $T/husk-tl-zip.c $H/../tools/pvz2-standins.c"
 
 # The game: the driver and the host-agnostic pieces of it, as the Windows build's game group
 # carries them minus its Windows stand-ins. The Linux host (window, input, OBB download, audio,
-# update feed) comes in a later phase (PLAN-linux-x64.md Phase 4), where the Windows build's
-# pvz2-windows.c and friends get their Linux counterparts.
+# update feed) comes in a later phase (runtime/linux/README.md, "Status"), where the Windows
+# build's pvz2-windows.c and friends get their Linux counterparts.
 LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c"

@@ -30,10 +30,14 @@ static int funopen_seek(void *c, off64_t *pos, int whence)
 {
     /* glibc's cookie seek answers an int and the new offset through a pointer; the guest's
      * callback is bionic's funopen shape (an fpos_t in, an fpos_t out). fpos_t and off64_t
-     * are both one word on 64-bit, so the offset crosses by its bytes. */
+     * are both one word on 64-bit, so the offset crosses by its bytes. The guest's callback
+     * answers (fpos_t)-1 on failure, which glibc's contract wants as -1 here -- a seek that
+     * failed must not report success. */
     fpos_t p, r;
     memcpy(&p, pos, sizeof(p) < sizeof(*pos) ? sizeof(p) : sizeof(*pos));
     r = ((struct funopen_cookie *)c)->seekfn(c, p, whence);
+    fpos_t bad = { .__pos = -1 };
+    if (memcmp(&r, &bad, sizeof(r)) == 0) return -1;
     memcpy(pos, &r, sizeof(*pos) < sizeof(r) ? sizeof(*pos) : sizeof(r));
     return 0;
 }
@@ -45,7 +49,10 @@ FILE *funopen(const char *path, int (*readfn)(void *, char *, int), int (*writef
     if (!ck) return NULL;
     ck->readfn = readfn; ck->writefn = writefn; ck->seekfn = seekfn; ck->closefn = closefn;
     cookie_io_functions_t fns = { funopen_rd, funopen_wr, funopen_seek, funopen_close };
-    return fopencookie(ck, path ? path : "", fns);
+    /* Darwin's path argument is a label, not a mode; fopencookie's second argument is a mode,
+     * so a fixed read-write mode goes in -- the cookie's callbacks decide what works. */
+    (void)path;
+    return fopencookie(ck, "r+", fns);
 }
 
 int tl_linux_setname(const char *name)
@@ -109,7 +116,9 @@ int sysctlbyname(const char *name, void *out, size_t *len, void *newp, size_t ne
 }
 
 /* The one Mach call the driver makes unguarded (its memory diagnostic): the resident size,
- * as the Mac's TASK_VM_INFO gives it, from /proc/self/statm's resident pages. */
+ * as the Mac's TASK_VM_INFO gives it, from /proc/self/statm's resident pages. Note this is the
+ * resident set, which over-reports against Darwin's phys_footprint (which also counts
+ * compressed and internal pages); the driver only prints it, so the over-report is harmless. */
 kern_return_t tl_linux_task_info(task_vm_info_data_t *info)
 {
     FILE *f = fopen("/proc/self/statm", "r");

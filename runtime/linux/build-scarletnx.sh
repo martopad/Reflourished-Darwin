@@ -44,4 +44,4 @@ cmake -S "$DIR" -B "$DIR/build/lib" -G Ninja \
     -DSNX_BUILD_NX=OFF -DSNX_BUILD_GUI=OFF -DSNX_BUILD_ANDROID=OFF -DSNX_BUILD_3DS=OFF \
     -DSNX_BUILD_VITA=OFF -DSNX_BUILD_AGB=OFF -DSNX_BUILD_NDS=OFF -DSNX_BUILD_GNUABI=ON
 cmake --build "$DIR/build/lib" --target scarletnx-recompiler
-echo "build-scarletnx: $PIN with scarletnx.patch in $DIR/build/lib"
+echo "build-scarletnx: $PIN with scarletnx.patch in $DIR/build/lib/src/gnuabi/gnuabi-recompiler"

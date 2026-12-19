@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the Linux x86-64 port's artifacts under out/linux. Phase 0 of the port
-# (PLAN-linux-x64.md): everything compiles; nothing runs yet.
+# (runtime/linux/README.md): everything compiles; nothing runs yet.
 #
 #   ./build-linux.sh
 #
@@ -16,10 +16,13 @@ N="$H/../src/translation-layer-next"; T="$H/../src/translation-layer"
 mkdir -p "$OBJ"
 . "$H/sources-linux.sh"
 
+# This find has no -nt (unknown predicate), so the mtimes are compared as numbers.
+newer_src() { [ "$(stat -c %Y "$1")" -gt "$(stat -c %Y "$2")" ]; }
+
 n=0
 for f in $LINUX_CORE $LINUX_GAME; do
     o="$OBJ/$(basename "$f" | sed 's/\.c$//').o"
-    if [ ! -f "$o" ] || [ "$f" -nt "$o" ]; then
+    if [ ! -f "$o" ] || newer_src "$f" "$o"; then
         echo "  cc $(basename "$f")"
         "$H/cc.sh" "$f" -c -o "$o"
     fi
