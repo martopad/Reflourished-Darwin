@@ -236,6 +236,14 @@ static void on_undef(CPU *c, uint64_t pc, uint32_t word)
     const char *sym = tl_ld_symbol_at((const void *)(uintptr_t)pc, &lib, &sa);
     tl_log_line("x64: undefined instruction %08x at %#llx (%s %s), lr %#llx", word, (unsigned long long)pc,
                 lib ? lib : "?", sym ? sym : "?", (unsigned long long)c->x[30]);
+    /* the bytes around it: a zero word in a VTT or padding (data the guest's own control flow reached)
+     * classifies as a guest-side artifact, a non-zero word as a translation gap worth chasing. The guest
+     * address is the host address (the single RWX view), so this reads guest memory directly. */
+    uint8_t b[32];
+    memcpy(b, (const void *)(uintptr_t)(pc - 8), 32);
+    tl_log_line("x64:   bytes at %#llx-8: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x ... %02x %02x %02x %02x",
+                (unsigned long long)(pc - 8), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[28], b[29], b[30], b[31]);
     c->pc = g_stop;
 }
 
@@ -518,7 +526,7 @@ __asm__(
     /* on entry: r10 = ctx, rdi rsi rdx rcx r8 r9 the six GP arguments, xmm0-7 the eight FP ones, [rsp+8..] the
      * stack ones (no home area on SysV, so they start right above the return address) */
     "  push rbp\n  mov rbp, rsp\n"
-    "  sub rsp, 200\n"                                    /* gpr[6] at +0, xmm[8] (16 each) at +48, out at +176 */
+    "  sub rsp, 208\n"                                    /* gpr[6] at +0, xmm[8] (16 each) at +48, out at +176; the 208 leaves rsp 16-byte aligned for the call, which SysV requires */
     "  mov [rsp + 0], rdi\n  mov [rsp + 8], rsi\n  mov [rsp + 16], rdx\n"
     "  mov [rsp + 24], rcx\n  mov [rsp + 32], r8\n  mov [rsp + 40], r9\n"
     "  movdqu [rsp + 48], xmm0\n  movdqu [rsp + 64], xmm1\n  movdqu [rsp + 80], xmm2\n  movdqu [rsp + 96], xmm3\n"
