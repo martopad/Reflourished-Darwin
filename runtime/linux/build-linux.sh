@@ -21,7 +21,8 @@ target="${1:-objects}"
 case "$target" in
     objects) ;;
     starttest) SRCS="$LINUX_CORE $LINUX_GAME $H/linux-starttest.c" ;;
-    *) echo "unknown target '$target' (want: objects, starttest)" >&2; exit 2 ;;
+    driver) SRCS="$LINUX_CORE $LINUX_GAME $H/linux-driver.c" ;;
+    *) echo "unknown target '$target' (want: objects, starttest, driver)" >&2; exit 2 ;;
 esac
 
 # This find has no -nt (unknown predicate), so the mtimes are compared as numbers.
@@ -41,12 +42,12 @@ done
 # ScarletNX last, so a network failure still leaves the runtime's compile status visible.
 "$H/build-scarletnx.sh" "$OUT/scarletnx"
 
-if [ "$target" = starttest ]; then
+if [ "$target" = starttest ] || [ "$target" = driver ]; then
     # The link line: the runtime's objects, then ScarletNX's recompiler libraries. The archive
     # order is the one the Windows x64 build uses (runtime/win/x64/build-x64.sh), inside one
-    # group so the libraries' mutual references resolve. The recompiler is not called by anything yet
-    # -- Phase 2 wires it in -- so its archives are inert here; -lz -lpthread -ldl -lm are the
-    # host's own, for the runtime's zip handling, threads and dlopen path.
+    # group so the libraries' mutual references resolve. -lz -lpthread -ldl -lm are the host's own,
+    # for the runtime's zip handling, threads and dlopen path.
+    BIN="$OUT/rfl-linux-$target"
     SNX="$OUT/scarletnx/build/lib"
     "$H/cc.sh" $OBJS \
         -Wl,--start-group \
@@ -57,8 +58,8 @@ if [ "$target" = starttest ]; then
         "$SNX/src/gnuabi/gnuabi-arm-backend/libsnx_arm_rt.a" \
         "$SNX/src/gnuabi/gnuabi-arm-backend/libsnx_arm_decode.a" \
         -Wl,--end-group -lz -lpthread -ldl -lm \
-        -o "$OUT/rfl-linux-starttest"
-    echo "linked $OUT/rfl-linux-starttest ($n objects)"
+        -o "$BIN"
+    echo "linked $BIN ($n objects)"
 else
     echo "built $n runtime objects in $OBJ and the ScarletNX recompiler in $OUT/scarletnx/build/lib"
 fi

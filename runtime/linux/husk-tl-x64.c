@@ -714,6 +714,11 @@ bool tl_x64_translate(const char *cache_dir, char *err, size_t errlen)
     atomic_store(&g_progress_functions_total, 0);
     atomic_store(&g_progress_running, 1);
     remove_stale_copies();
+    /* The stub page must exist before the ranges are built: range 0 of the stub page is part of
+     * every translation, and the driver path reaches here without the host having called
+     * tl_x64_open (the Windows driver does, and so do both starttests). It is idempotent, and
+     * the RWX region it allocates from is up by the time translation runs. */
+    { char oerr[256] = ""; if (!tl_x64_open(oerr, sizeof(oerr))) { snprintf(err, errlen, "%s", oerr); return false; } }
     ranges R = { 0 };
     tl_ld_iterate(add_lib, &R);
     R.r[R.n++] = (struct snx_code_range){ .address = STUB_ADDR(0), .code = g_stubs, .size = STUB_PAGE };
