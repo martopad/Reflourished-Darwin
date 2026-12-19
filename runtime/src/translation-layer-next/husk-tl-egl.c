@@ -171,7 +171,7 @@ static EGLDisplay w_eglGetDisplay(void *native)
          * needs eglGetPlatformDisplay with its wl_display; X11's is the default display. */
         if (g_windowed) {
             if (g_wl_display && a_eglGetPlatformDisplay) {
-                E.display = a_eglGetPlatformDisplay(0x31D2 /* EGL_PLATFORM_WAYLAND */, g_wl_display, NULL);
+                E.display = a_eglGetPlatformDisplay(0x31D8 /* EGL_PLATFORM_WAYLAND_KHR */, g_wl_display, NULL);
                 if (E.display) tl_log_line("egl: display %p (wayland)", E.display);
             }
             if (!E.display && a_eglGetDisplay) {
@@ -189,11 +189,11 @@ static EGLDisplay w_eglGetDisplay(void *native)
          * falls back to the X11 default display, and a pbuffer on it is still windowless --
          * the frame dump never needs a visible window. */
         if (a_eglGetPlatformDisplayEXT) {
-            E.display = a_eglGetPlatformDisplayEXT(0x3133 /* EGL_MESA_platform_surfaceless */, NULL, NULL);
+            E.display = a_eglGetPlatformDisplayEXT(0x31DD /* EGL_PLATFORM_SURFACELESS_MESA */, NULL, NULL);
             if (E.display) tl_log_line("egl: display %p (surfaceless)", E.display);
         }
         if (!E.display && a_eglGetPlatformDisplayEXT) {
-            E.display = a_eglGetPlatformDisplayEXT(0x3131 /* EGL_EXT_platform_device */, NULL, NULL);
+            E.display = a_eglGetPlatformDisplayEXT(0x313F /* EGL_PLATFORM_DEVICE_EXT */, NULL, NULL);
             if (E.display) tl_log_line("egl: display %p (device)", E.display);
         }
         if (!E.display && a_eglGetDisplay) {
@@ -227,8 +227,17 @@ PASS_BOOL(eglGetConfigs, (EGLDisplay d, EGLConfig *c, EGLint n, EGLint *r), (d, 
 /* ANGLE's configs with depth and stencil all have alpha. Android's also come without (RGBX), and an engine that asks for no alpha
  * picks one of those (King's): such a request also gets each 8-bit RGBA config again as a "no alpha" alias -- its handle with the
  * low bit set, which reports alpha 0 and is the real config everywhere else. */
-static inline EGLConfig cfg_real(EGLConfig c) { return (EGLConfig)((uintptr_t)c & ~(uintptr_t)1); }
-static inline bool cfg_alias(EGLConfig c) { return ((uintptr_t)c & 1) != 0; }
+/* The no-alpha alias marks itself in the config handle's low bit, which needs handles whose bit 0
+ * is free. ANGLE (Windows/Mac) hands out even handles; native Linux EGL hands out opaque handles
+ * that are frequently ODD (NVIDIA's, e.g. 0xcaf329), so stripping bit 0 corrupts them and
+ * eglCreateContext fails with EGL_BAD_CONFIG. Keep the alias only where it was designed. */
+#if defined(_WIN32) || defined(__APPLE__)
+#define TL_EGL_CFG_ALIAS 1
+#else
+#define TL_EGL_CFG_ALIAS 0
+#endif
+static inline EGLConfig cfg_real(EGLConfig c) { return TL_EGL_CFG_ALIAS ? (EGLConfig)((uintptr_t)c & ~(uintptr_t)1) : c; }
+static inline bool cfg_alias(EGLConfig c) { return TL_EGL_CFG_ALIAS && ((uintptr_t)c & 1) != 0; }
 static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint *at, EGLConfig *c, EGLint n, EGLint *r)
 {
     /* Android-only attributes (EGL_RECORDABLE_ANDROID, EGL_FRAMEBUFFER_TARGET_ANDROID) match nothing in ANGLE: every
@@ -250,6 +259,7 @@ static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint *at, EGLConfig *c
     if (ok) {
         EGLConfig all[512];
         for (int i = 0; i < k; i++) all[total++] = tmp[i];
+#if TL_EGL_CFG_ALIAS
         static int no_alias = -1;
         if (no_alias < 0) no_alias = getenv("TL_EGL_NO_ALIAS") ? 1 : 0;
         for (int i = 0; i < k && !alpha_wanted && !no_alias && total < 512; i++) {
@@ -258,6 +268,7 @@ static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint *at, EGLConfig *c
             a_eglGetConfigAttrib(d, tmp[i], 0x3023, &g); a_eglGetConfigAttrib(d, tmp[i], 0x3022, &b);
             if (a == 8 && rr == 8 && g == 8 && b == 8) all[total++] = (EGLConfig)((uintptr_t)tmp[i] | 1);
         }
+#endif
         if (c) { EGLint m = total < n ? total : n; for (int i = 0; i < m; i++) c[i] = all[i]; total = m; }
         if (r) *r = total;
     }
