@@ -157,8 +157,13 @@ a checkout of `martopad/flatpak-remote` (`.git`, `state/`, `tmp/` and ostree's
 transient `.lock` are excluded from the delete), rewrites
 `flatpak-remote.flatpakrepo` + `rfl-pubkey.asc`, commits and
 pushes. Pages serves the new summary as it lands; installed players pick the
-new commit up with `flatpak --user update`. The key defaults to the one named
-"Reflourished Linux Flatpak Remote" in the local keyring (`RFL_FP_REMOTE_KEY`
+new commit up with `flatpak --user update`. The script re-cuts the bundle in
+`RFL_OUT` on its way (a fresh export, new bytes), so `SHA256SUMS` from
+`release-linux.sh` is stale the moment it runs: regenerate the sums after
+this script and before uploading the artifacts to the GitHub release, or the
+release checksums fail against the very bundle the remote serves. The key
+defaults to the one named "Reflourished Linux Flatpak Remote" in the local
+keyring (`RFL_FP_REMOTE_KEY`
 overrides); a public-only keyring is refused up front, because signing needs
 the private half and the remote must never go out unsigned.
 
