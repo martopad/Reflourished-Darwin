@@ -342,12 +342,15 @@ static int b_timerfd_gettime(int fd, guest_itimerspec *cur)
  * epoll on kqueue. An epoll instance is a kqueue; each watched descriptor is a read and/or a write filter carrying the caller's
  * 64-bit data, and each kevent that fires comes back as one epoll_event. Dart's I/O event handler (Flutter apps) and other Linux
  * event loops wait this way.
- * Linux has epoll of its own: the guest's calls go straight to the kernel. The guest's event
- * struct and flag values are the kernel's, so on Linux the buffers cross unchanged.
+ * Linux has epoll of its own: the guest's calls go straight to the kernel. The event struct
+ * crosses field by field (the two shapes differ on this kernel); the flags are the kernel's.
  */
+/* The guest's event struct, bionic's shape (events, pad, data). The kernel's is not this
+ * shape on every kernel -- this one's is packed (events, data) -- so on Linux the fields
+ * cross one by one and no offset of either struct is assumed. */
+typedef struct { uint32_t events; uint32_t pad; uint64_t data; } guest_epoll_event;
 #ifndef __linux__
 enum { EPOLLIN = 0x1, EPOLLPRI = 0x2, EPOLLOUT = 0x4, EPOLLERR = 0x8, EPOLLHUP = 0x10, EPOLLRDHUP = 0x2000, EPOLLONESHOT = 1u << 30, EPOLLET = 1u << 31 };
-typedef struct { uint32_t events; uint32_t pad; uint64_t data; } guest_epoll_event;     /* arm64: not packed, 16 bytes */
 
 static int b_epoll_create1(int flags)
 {
@@ -403,13 +406,31 @@ static int b_epoll_wait(int epfd, guest_epoll_event *out, int max, int timeout_m
 }
 static int b_epoll_pwait(int epfd, guest_epoll_event *out, int max, int timeout_ms, const void *mask) { (void)mask; return b_epoll_wait(epfd, out, max, timeout_ms); }
 #else
-/* Linux has epoll itself: the guest's calls pass straight through to the kernel's, with the
- * kernel's own types (the guest's struct and flags are the kernel's). */
+/* Linux has epoll itself, but the guest's event struct is not the kernel's: bionic's is
+ * { events, pad, data } -- 16 bytes -- while this kernel's uapi is packed { events, data } --
+ * 12, with data at +4 (measured on 6.18: epoll_wait writes exactly 12 bytes). So the fields
+ * cross one by one through the host struct and no offset of either is assumed. The flag
+ * values are the kernel's on both sides (EPOLLRDHUP 0x2000 and the rest), so they pass. */
 static int b_epoll_create1(int flags) { return epoll_create1(flags); }
 static int b_epoll_create(int size) { if (size <= 0) { tl_set_guest_errno(22); return -1; } return b_epoll_create1(0); }
-static int b_epoll_ctl(int epfd, int op, int fd, const struct epoll_event *ev) { return epoll_ctl(epfd, op, fd, ev); }
-static int b_epoll_wait(int epfd, struct epoll_event *out, int max, int timeout_ms) { return epoll_wait(epfd, out, max, timeout_ms); }
-static int b_epoll_pwait(int epfd, struct epoll_event *out, int max, int timeout_ms, const void *mask) { return epoll_pwait(epfd, out, max, timeout_ms, mask); }
+static int b_epoll_ctl(int epfd, int op, int fd, const guest_epoll_event *ev)
+{
+    struct epoll_event k;
+    k.events = ev->events;
+    k.data.u64 = ev->data;
+    return epoll_ctl(epfd, op, fd, &k);
+}
+static int b_epoll_pwait(int epfd, guest_epoll_event *out, int max, int timeout_ms, const void *mask)
+{
+    if (max <= 0) { tl_set_guest_errno(22); return -1; }
+    struct epoll_event *k = calloc((size_t)max, sizeof *k);
+    if (!k) { tl_set_guest_errno(12); return -1; }
+    int r = mask ? epoll_pwait(epfd, k, max, timeout_ms, mask) : epoll_wait(epfd, k, max, timeout_ms);
+    for (int i = 0; i < r; i++) { out[i].events = k[i].events; out[i].data = k[i].data.u64; }
+    free(k);
+    return r;
+}
+static int b_epoll_wait(int epfd, guest_epoll_event *out, int max, int timeout_ms) { return b_epoll_pwait(epfd, out, max, timeout_ms, NULL); }
 #endif
 
 /* eventfd: a pipe. A write of a count makes it readable; a read takes one count. Waking someone up is all its users here want. */
