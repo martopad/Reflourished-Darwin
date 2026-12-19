@@ -84,7 +84,7 @@ static int wayland_egl_ok(void *wl_display)
     EGLBoolean (*term)(EGLDisplay) = dlsym(egl, "eglTerminate");
     int ok = 0;
     if (gpd && init) {
-        EGLDisplay d = gpd(0x31D2 /* EGL_PLATFORM_WAYLAND */, wl_display, NULL);
+        EGLDisplay d = gpd(0x31D8 /* EGL_PLATFORM_WAYLAND_KHR */, wl_display, NULL);
         if (!d) tl_log_line("linux: wayland probe: eglGetPlatformDisplay -> NULL (0x%x)", 0);
         else if (!init(d, NULL, NULL)) tl_log_line("linux: wayland probe: eglInitialize failed");
         else { ok = 1; tl_log_line("linux: wayland probe: EGL initializes on the Wayland display"); }
@@ -214,17 +214,18 @@ int main(int argc, char **argv)
     tl_set_data_dir(data);
     tl_log_line("linux: window host: apk=%s data=%s (surface %dx%d, never resized)", apk, data, GAME_W, GAME_H);
 
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "linux: SDL_Init: %s\n", SDL_GetError()); return 1; }
-
-    /* The backend: the user's SDL_VIDEODRIVER wins outright; otherwise Wayland where a
-     * session offers it, provided its EGL initializes, else X11. */
+    /* The backend, decided before SDL_Init: the user's SDL_VIDEODRIVER wins outright;
+     * otherwise Wayland where a session offers it and its EGL initializes, else X11. SDL
+     * picks its video driver at init and prefers X11 whenever DISPLAY is set, so on a
+     * Wayland session the choice must reach SDL first -- through the hint, not the
+     * environment, so the watchdog's SDL_VIDEODRIVER check still reads an unpinned backend. */
     const char *want = getenv("SDL_VIDEODRIVER");
     int is_wayland = 0;
     void *wl_display = NULL;
     if (want && !strcmp(want, "wayland")) is_wayland = 1;
     else if (!want && getenv("WAYLAND_DISPLAY")) {
-        /* The probe needs a display connection: open one just to ask EGL about it, and
-         * hand the same connection to SDL later (SDL reopens it; the probe closes here). */
+        /* The probe needs a display connection: open one just to ask EGL about it. SDL
+         * reopens its own later; this connection is only for the probe. */
         void *wc = dlopen("libwayland-client.so.0", RTLD_NOW);
         void *(*connect)(const char *) = wc ? dlsym(wc, "wl_display_connect") : NULL;
         if (connect) {
@@ -237,11 +238,14 @@ int main(int argc, char **argv)
         }
         if (wc) dlclose(wc);
         if (wl_display) {
-            /* The probe's connection is closed before SDL takes over; is_wayland says
-             * which backend to ask for, and the WM info then carries the real handles. */
+            /* The probe's connection is closed before SDL takes over; is_wayland says which
+             * backend to ask for, and the hint makes SDL open a Wayland window to match. */
             is_wayland = 1;
+            SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland");
         }
     }
+
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "linux: SDL_Init: %s\n", SDL_GetError()); return 1; }
 
     SDL_Window *win = SDL_CreateWindow("PvZ2 Reflourished (Linux x64)",
                                        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
