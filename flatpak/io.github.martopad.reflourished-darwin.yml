@@ -16,6 +16,10 @@ finish-args:
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
+  # The game's audio: the runtime dlopens libpulse-simple (husk-tl-audio-linux.c), and the
+  # sandbox blocks the audio socket unless it is asked for; the flatpak runtime ships the
+  # library itself (org.freedesktop.Platform 24.08).
+  - --socket=pulseaudio
 modules:
   - name: reflourished
     buildsystem: simple
