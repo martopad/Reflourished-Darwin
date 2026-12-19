@@ -2685,6 +2685,18 @@ bool tl_pvz2_start(const tl_ga_config *cfg)
     if (cfg->angle_egl && !tl_egl_init(cfg->angle_egl, cfg->angle_gles, cfg->frame_dir, cfg->frame_every))
         tl_log_line("pvz2: ANGLE did not load (%s); continuing without GL", cfg->angle_egl);
 
+#if defined(__x86_64__)
+    /* x86-64: the guest's JNI and JavaVM tables are made from stub-page addresses, and the stub page comes out of
+     * the executable region -- which the loader only opens at the first library load. tl_jni_init below builds the
+     * guest tables through tl_x64_import, so the region and the page must exist first: opened late, every guest
+     * table entry binds to 0 and the game's JNI_OnLoad branches through a NULL functions[6]. This is the gate's
+     * order (region, page, tl_jni_init, load); both opens are idempotent, so the loader's later ones are no-ops. */
+    {
+        char xerr[200] = "";
+        if (!tl_xmem_open((size_t)768 << 20, xerr, sizeof(xerr))) tl_log_line("pvz2: no executable memory: %s", xerr);
+        if (!tl_x64_open(xerr, sizeof(xerr))) tl_log_line("pvz2: the stub page: %s", xerr);
+    }
+#endif
     tl_jni_init();
     tl_hle_configure(P.pkg, P.apk, P.data, P.w, P.h);
     tl_jni_hle_install();
