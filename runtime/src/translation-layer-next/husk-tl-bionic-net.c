@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
@@ -64,13 +65,19 @@ static socklen_t sa_to_darwin(const void *g, socklen_t glen, struct sockaddr_sto
     uint16_t fam = (uint16_t)(p[0] | (p[1] << 8));
     if (fam == G_AF_INET && glen >= 8) {
         struct sockaddr_in *s = (struct sockaddr_in *)out;
-        s->sin_len = sizeof(*s); s->sin_family = AF_INET;
+#ifndef __linux__
+        s->sin_len = sizeof(*s);
+#endif
+        s->sin_family = AF_INET;
         memcpy(&s->sin_port, p + 2, 2); memcpy(&s->sin_addr, p + 4, 4);
         return sizeof(*s);
     }
     if (fam == G_AF_INET6 && glen >= 24) {
         struct sockaddr_in6 *s = (struct sockaddr_in6 *)out;
-        s->sin6_len = sizeof(*s); s->sin6_family = AF_INET6;
+#ifndef __linux__
+        s->sin6_len = sizeof(*s);
+#endif
+        s->sin6_family = AF_INET6;
         memcpy(&s->sin6_port, p + 2, 2); memcpy(&s->sin6_flowinfo, p + 4, 4);
         memcpy(&s->sin6_addr, p + 8, 16);
         if (glen >= 28) memcpy(&s->sin6_scope_id, p + 24, 4);
@@ -100,8 +107,11 @@ static socklen_t sa_to_darwin(const void *g, socklen_t glen, struct sockaddr_sto
         if (n > sizeof(s->sun_path) - 1) n = sizeof(s->sun_path) - 1;
         memcpy(s->sun_path, path, n); s->sun_path[n] = 0;
         s->sun_family = AF_UNIX;
-        s->sun_len = (uint8_t)(2 + n + 1);
-        return s->sun_len;
+        socklen_t len = (socklen_t)(2 + n + 1);
+#ifndef __linux__
+        s->sun_len = (uint8_t)len;
+#endif
+        return len;
     }
     return 0;
 }
@@ -159,8 +169,13 @@ static int g_net_trace = -1;
 
 static void quiet_sigpipe(int fd)
 {
+#ifndef __linux__
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#else
+    /* Linux has no SO_NOSIGPIPE; SIGPIPE is handled process-wide instead. */
+    (void)fd;
+#endif
 }
 
 static int b_socket(int domain, int type, int protocol)
@@ -603,8 +618,20 @@ static int b_getifaddrs(guest_ifaddrs **out)
         if (i->ifa_flags & IFF_MULTICAST) f |= 0x1000;
         g->flags = f;
         sa_from_darwin(i->ifa_addr, sa, 32); g->addr = sa;
-        if (i->ifa_netmask) { struct sockaddr_storage m; memcpy(&m, i->ifa_netmask, i->ifa_netmask->sa_len < sizeof(m) ? i->ifa_netmask->sa_len : sizeof(m));
-                              m.ss_family = i->ifa_addr->sa_family; sa_from_darwin((struct sockaddr *)&m, sa + 32, 32); g->netmask = sa + 32; }
+        if (i->ifa_netmask) {
+            struct sockaddr_storage m;
+            /* Darwin's sa_len tells how much of the netmask to copy; Linux has no such field,
+             * so the family says how big it is. */
+#ifdef __linux__
+            socklen_t nlen = i->ifa_netmask->sa_family == AF_INET ? (socklen_t)sizeof(struct sockaddr_in)
+                           : i->ifa_netmask->sa_family == AF_INET6 ? (socklen_t)sizeof(struct sockaddr_in6)
+                           : (socklen_t)sizeof(struct sockaddr);
+#else
+            socklen_t nlen = i->ifa_netmask->sa_len < sizeof(m) ? i->ifa_netmask->sa_len : (socklen_t)sizeof(m);
+#endif
+            memcpy(&m, i->ifa_netmask, nlen < sizeof(m) ? nlen : sizeof(m));
+            m.ss_family = i->ifa_addr->sa_family; sa_from_darwin((struct sockaddr *)&m, sa + 32, 32); g->netmask = sa + 32;
+        }
         if (i->ifa_dstaddr && (i->ifa_flags & (IFF_BROADCAST | IFF_POINTOPOINT))) { sa_from_darwin(i->ifa_dstaddr, sa + 64, 32); g->ifu = sa + 64; }
         *tail = g; tail = &g->next;
     }

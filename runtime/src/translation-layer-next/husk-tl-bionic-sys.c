@@ -17,7 +17,12 @@
 #include <sys/times.h>
 #include <wchar.h>
 #include <string.h>
+#ifndef __linux__
 #include <sys/event.h>
+#endif
+#ifdef __linux__
+#include <sys/epoll.h>
+#endif
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -337,7 +342,10 @@ static int b_timerfd_gettime(int fd, guest_itimerspec *cur)
  * epoll on kqueue. An epoll instance is a kqueue; each watched descriptor is a read and/or a write filter carrying the caller's
  * 64-bit data, and each kevent that fires comes back as one epoll_event. Dart's I/O event handler (Flutter apps) and other Linux
  * event loops wait this way.
+ * Linux has epoll of its own: the guest's calls go straight to the kernel. The guest's event
+ * struct and flag values are the kernel's, so on Linux the buffers cross unchanged.
  */
+#ifndef __linux__
 enum { EPOLLIN = 0x1, EPOLLPRI = 0x2, EPOLLOUT = 0x4, EPOLLERR = 0x8, EPOLLHUP = 0x10, EPOLLRDHUP = 0x2000, EPOLLONESHOT = 1u << 30, EPOLLET = 1u << 31 };
 typedef struct { uint32_t events; uint32_t pad; uint64_t data; } guest_epoll_event;     /* arm64: not packed, 16 bytes */
 
@@ -394,6 +402,15 @@ static int b_epoll_wait(int epfd, guest_epoll_event *out, int max, int timeout_m
     return r;
 }
 static int b_epoll_pwait(int epfd, guest_epoll_event *out, int max, int timeout_ms, const void *mask) { (void)mask; return b_epoll_wait(epfd, out, max, timeout_ms); }
+#else
+/* Linux has epoll itself: the guest's calls pass straight through to the kernel's, with the
+ * kernel's own types (the guest's struct and flags are the kernel's). */
+static int b_epoll_create1(int flags) { return epoll_create1(flags); }
+static int b_epoll_create(int size) { if (size <= 0) { tl_set_guest_errno(22); return -1; } return b_epoll_create1(0); }
+static int b_epoll_ctl(int epfd, int op, int fd, const struct epoll_event *ev) { return epoll_ctl(epfd, op, fd, ev); }
+static int b_epoll_wait(int epfd, struct epoll_event *out, int max, int timeout_ms) { return epoll_wait(epfd, out, max, timeout_ms); }
+static int b_epoll_pwait(int epfd, struct epoll_event *out, int max, int timeout_ms, const void *mask) { return epoll_pwait(epfd, out, max, timeout_ms, mask); }
+#endif
 
 /* eventfd: a pipe. A write of a count makes it readable; a read takes one count. Waking someone up is all its users here want. */
 static int b_eventfd(unsigned initval, int flags)

@@ -395,7 +395,7 @@ NAT(CharsetUtils_asciiBytesToChars)
 
 /* ================================================================== TimeZone, Package, Version, threads */
 
-#if !defined(_WIN32)
+#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 /* The device's time zone, as Android's persist.sys.timezone gives it (an Olson name). Windows
@@ -407,6 +407,12 @@ NAT(TimeZone_getSystemTimeZoneID)
 #if defined(_WIN32)
     { long tz = 0; _get_timezone(&tz); long off = -tz / 60;
       snprintf(buf, sizeof(buf), "GMT%c%02ld:%02ld", off < 0 ? '-' : '+', labs(off) / 60, labs(off) % 60); }
+#elif defined(__linux__)
+    /* The zone as the environment names it (TZ holds ":America/New_York" or the like); Java
+     * takes the Olson name as it is. No TZ means the system's, which is UTC as far as we know. */
+    { const char *tz = getenv("TZ");
+      if (tz && *tz) { if (*tz == ':') tz++;
+                       size_t n = strcspn(tz, "\n"); if (n < sizeof(buf)) { memcpy(buf, tz, n); buf[n] = 0; } } }
 #else
     CFTimeZoneRef tz = CFTimeZoneCopySystem();
     if (tz) { CFStringRef n = CFTimeZoneGetName(tz); if (n) CFStringGetCString(n, buf, sizeof(buf), kCFStringEncodingUTF8); CFRelease(tz); }

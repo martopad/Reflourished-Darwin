@@ -179,6 +179,12 @@ const tl_bionic_entry tl_tab_cxx[] = {
     TL_WRAP("tcgetattr", b_tcattr), TL_WRAP("tcsetattr", b_tcsetattr), TL_WRAP("execl", b_execl),
     TL_WRAP("umask", b_umask), TL_WRAP("alarm", b_alarm), TL_WRAP("mlock", b_mlock), TL_WRAP("kill", b_kill),
     TL_WRAP("sigprocmask", b_sigprocmask), TL_WRAP("sigprocmask64", b_sigprocmask),
+#ifdef __linux__
+    /* glibc's sigsetjmp is a macro over __sigsetjmp and its siglongjmp is plain longjmp;
+     * the table takes addresses, so the real functions go in under the names the guest imports. */
+    { "sigsetjmp", (void *)__sigsetjmp }, { "siglongjmp", (void *)longjmp },
+#else
     TL_DIRECT(sigsetjmp), TL_DIRECT(siglongjmp),
+#endif
     TL_END
 };

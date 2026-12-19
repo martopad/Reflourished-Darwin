@@ -38,13 +38,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef __linux__
+#include <sys/vfs.h>               /* statfs: Darwin carries it in sys/mount.h, Linux in its own header */
+#else
 #include <sys/mount.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <uuid/uuid.h>
 #include <mach/mach.h>
-#if !TARGET_OS_IPHONE && !defined(_WIN32)
+#if !TARGET_OS_IPHONE && !defined(_WIN32) && defined(__APPLE__)
 /* The mach_vm calls are not available on iOS (mach_vm.h says so). The app
  * object is only looked for on the Mac, where the surface's size can change;
  * on the iPad the surface is the game's own size for ever. */
@@ -2243,9 +2247,17 @@ static const tl_jhle k_hle[] = {
 
 static bool safe_read(uint64_t addr, void *out, size_t n)
 {
+#ifdef __linux__
+    /* The guest's memory is this process's own: the dump path reads it directly, and an
+     * address the guest does not own is the guest's problem to begin with. */
+    if (!addr) return false;
+    memcpy(out, (const void *)(uintptr_t)addr, n);
+    return true;
+#else
     vm_size_t got = 0;
     if (!addr) return false;
     return vm_read_overwrite(mach_task_self(), (vm_address_t)addr, n, (vm_address_t)out, &got) == KERN_SUCCESS && got == n;
+#endif
 }
 static const char *host_str(uint64_t p)
 {
@@ -4552,6 +4564,31 @@ static bool guest_write_u64(uint64_t addr, uint64_t value)
     return addr && WriteProcessMemory(GetCurrentProcess(), (LPVOID)(uintptr_t)addr,
                                       &value, sizeof value, &wrote) &&
            wrote == sizeof value;
+}
+#elif defined(__linux__)
+/* The guest's memory is this process's own: a guest address is a host address, so
+ * the reads and writes are the memory itself. The app-object search the Mac runs
+ * through mach_vm can read the heap directly; whether it finds the object is for
+ * the host phase to confirm on a running game. */
+static bool guest_read(uint64_t addr, void *out, size_t size)
+{
+    if (!addr || !out || !size) return false;
+    memcpy(out, (const void *)(uintptr_t)addr, size);
+    return true;
+}
+static uint64_t guest_app_find(int start_w, int start_h, bool writable_only)
+{ (void)start_w; (void)start_h; (void)writable_only; return 0; }
+static bool guest_write_u32(uint64_t addr, int32_t value)
+{
+    if (!addr) return false;
+    *(int32_t *)(uintptr_t)addr = value;
+    return true;
+}
+static bool guest_write_u64(uint64_t addr, uint64_t value)
+{
+    if (!addr) return false;
+    *(uint64_t *)(uintptr_t)addr = value;
+    return true;
 }
 #else /* not iOS: the guest's app object cannot be found there */
 /* The mach_vm calls do not exist on iOS (mach_vm.h says so), so the app

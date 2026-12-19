@@ -37,6 +37,9 @@ const char *tl_ld_main_apk(void);
 #include <sys/mount.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/statfs.h>          /* statfs: Darwin carries it in sys/mount.h, Linux in its own header */
+#endif
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <mach/mach.h>
@@ -588,7 +591,16 @@ static void fill_lib_standin(const char *real)
 static void fill_lib_standin_at(int dirfd, const char *name)
 {
     char dir[PATH_MAX], full[PATH_MAX + 256];
-    if (!name || name[0] == '/' || fcntl(dirfd, F_GETPATH, dir) != 0) return;
+    if (!name || name[0] == '/') return;
+#ifdef __linux__
+    /* Linux has no F_GETPATH: the path of a descriptor is the readlink of /proc/self/fd. */
+    char link[64]; snprintf(link, sizeof(link), "/proc/self/fd/%d", dirfd);
+    ssize_t n = readlink(link, dir, sizeof(dir) - 1);
+    if (n <= 0) return;
+    dir[n] = 0;
+#else
+    if (fcntl(dirfd, F_GETPATH, dir) != 0) return;
+#endif
     snprintf(full, sizeof(full), "%s/%s", dir, name);
     fill_lib_standin(full);
 }
@@ -880,9 +892,15 @@ static void fill_stat(guest_stat *g, const struct stat *s)
     g->st_dev = (uint64_t)s->st_dev; g->st_ino = s->st_ino; g->st_mode = s->st_mode; g->st_nlink = s->st_nlink;
     g->st_uid = s->st_uid; g->st_gid = s->st_gid; g->st_rdev = (uint64_t)s->st_rdev; g->st_size = s->st_size;
     g->st_blksize = s->st_blksize; g->st_blocks = s->st_blocks;
+#ifdef __linux__
+    g->atime = s->st_atim.tv_sec; g->atime_ns = s->st_atim.tv_nsec;
+    g->mtime = s->st_mtim.tv_sec; g->mtime_ns = s->st_mtim.tv_nsec;
+    g->ctime = s->st_ctim.tv_sec; g->ctime_ns = s->st_ctim.tv_nsec;
+#else
     g->atime = s->st_atimespec.tv_sec; g->atime_ns = s->st_atimespec.tv_nsec;
     g->mtime = s->st_mtimespec.tv_sec; g->mtime_ns = s->st_mtimespec.tv_nsec;
     g->ctime = s->st_ctimespec.tv_sec; g->ctime_ns = s->st_ctimespec.tv_nsec;
+#endif
 }
 static int b_fstat(int fd, guest_stat *g);
 #define fstat_guest_fd b_fstat
@@ -1140,6 +1158,11 @@ static void anon_add(void *addr, size_t len)
 
 static void anon_zap(uintptr_t addr, size_t len)
 {
+#ifdef __linux__
+    /* Linux's madvise(MADV_DONTNEED) already zeroes the pages on the next touch;
+     * the walk of the guest's anonymous regions is the Darwin way of saying it. */
+    (void)addr; (void)len;
+#else
     uintptr_t end = addr + len;
     pthread_mutex_lock(&g_anon_lock);
     for (int i = 0; i < g_nanon; i++) {
@@ -1158,6 +1181,7 @@ static void anon_zap(uintptr_t addr, size_t len)
         }
     }
     pthread_mutex_unlock(&g_anon_lock);
+#endif
 }
 
 const char *tl_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr);

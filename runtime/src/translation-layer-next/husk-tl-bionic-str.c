@@ -604,8 +604,15 @@ static void b_sincosf(float x, float *s, float *c) { *s = sinf(x); *c = cosf(x);
 static const char *b_strerror(int e) { return strerror(tl_errno_from_guest(e)); }
 static int b_strerror_r(int e, char *buf, size_t n)
 {
+#ifdef __linux__
+    /* glibc's GNU strerror_r fills the buffer and returns a pointer to it; bionic's
+     * returns an errno, which is what the Darwin code expects. */
+    (void)strerror_r(tl_errno_from_guest(e), buf, n);
+    return 0;
+#else
     int r = strerror_r(tl_errno_from_guest(e), buf, n);
     return r ? tl_errno_to_guest(r) : 0;
+#endif
 }
 static const char *b_strsignal(int sig)
 {
