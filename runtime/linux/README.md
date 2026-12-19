@@ -67,6 +67,16 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
 - **Every source change is a `#ifdef __linux__` branch or a guarded include.** The Mac, iOS and
   Windows code paths are byte-for-byte what they were; the compat headers answer the Darwin
   names on Linux the way `runtime/win/compat/` answers them on Windows.
+- **The CDN is a deliberate no-network stand-in, and the mod-update manifest failing is not
+  fatal.** `tl_cdn_allowed_url` answers false (`husk-tl-linux-standins.c`), so every HTTP
+  transaction — the mod's update manifest (`mc_1.5.0.json`, `AppInit.json`), the `main.tar`
+  archive, the telemetry pings — is failed straight back to the guest with a
+  `HttpTransactionError` ("HTTP fail ... outside CDN allowlist", `husk-tl-pvz2.c`). That is the
+  offline port's intent, and a running game confirms the manifest path does not block it: the
+  game proceeds from its local data (the guest logs `CDN:: Extracting TAR file main.tar` a
+  second after the failure), renders the title screen, and keeps swapping frames for minutes —
+  one attempt per URL, no crash, no hang, no retry storm. A real network would belong to a
+  later phase, with the allowlist the Mac host uses.
 
 ## Status
 
