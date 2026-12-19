@@ -152,6 +152,32 @@ bool tl_egl_init(const char *egl_path, const char *gles_path, const char *frame_
 
 unsigned long tl_egl_frames_presented(void) { return atomic_load(&E.presented); }
 
+#if defined(__linux__)
+/* A headless candidate display is only taken when it can serve the game's own GL request:
+ * the request husk-tl-pvz2.c's GL thread puts to eglChooseConfig (renderable ES2, a
+ * surface-type bit the X11-era configs carry, 8888 with 16 depth and 8 stencil), kept
+ * identical here so the two cannot drift apart unnoticed. An EGL that makes a display
+ * whose configs answer none of it (NVIDIA's surfaceless display here has dozens of
+ * configs and not one of them answers) can never make the surface the frame dump needs,
+ * so the chain below moves on to the next platform instead of stopping at a display that
+ * looks created but renders nothing. */
+static EGLDisplay headless_display(EGLDisplay d, const char *who)
+{
+    if (!d) return NULL;
+    if (!a_eglInitialize || !a_eglChooseConfig) return d;   /* nothing to ask with: take it as before */
+    const EGLint want[] = { 0x3040, 0x4, 0x3033, 0x4, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8,
+                            0x3025, 16, 0x3026, 8, EGL_NONE };
+    EGLConfig pick[16]; EGLint n = 0;
+    if (!a_eglInitialize(d, NULL, NULL) || !a_eglChooseConfig(d, want, pick, 16, &n) || n <= 0) {
+        tl_log_line("egl: %s display %p cannot serve the game's GL request (%d config(s)); trying the next platform", who, d, n);
+        a_eglTerminate(d);
+        return NULL;
+    }
+    tl_log_line("egl: display %p (%s, %d config(s) for the game's request)", d, who, n);
+    return d;
+}
+#endif
+
 /* ------------------------------------------------------------ EGL wrappers */
 
 static EGLDisplay w_eglGetDisplay(void *native)
@@ -185,21 +211,16 @@ static EGLDisplay w_eglGetDisplay(void *native)
         }
         /* Headless: surfaceless first, then device, then the X11 default display. The
          * surfaceless and device platforms render to a pbuffer with no window at all; a
-         * driver without them (or a Mesa that cannot make a surfaceless screen, as here)
-         * falls back to the X11 default display, and a pbuffer on it is still windowless --
-         * the frame dump never needs a visible window. */
-        if (a_eglGetPlatformDisplayEXT) {
-            E.display = a_eglGetPlatformDisplayEXT(0x31DD /* EGL_PLATFORM_SURFACELESS_MESA */, NULL, NULL);
-            if (E.display) tl_log_line("egl: display %p (surfaceless)", E.display);
-        }
-        if (!E.display && a_eglGetPlatformDisplayEXT) {
-            E.display = a_eglGetPlatformDisplayEXT(0x313F /* EGL_PLATFORM_DEVICE_EXT */, NULL, NULL);
-            if (E.display) tl_log_line("egl: display %p (device)", E.display);
-        }
-        if (!E.display && a_eglGetDisplay) {
-            E.display = a_eglGetDisplay(NULL /* EGL_DEFAULT_DISPLAY */);
-            if (E.display) tl_log_line("egl: display %p (default / X11)", E.display);
-        }
+         * platform whose display cannot render (a driver without it, or an EGL that makes
+         * a config-less display on it, as NVIDIA's does on surfaceless here) is passed over
+         * by headless_display's config check, and a pbuffer on the X11 default display is
+         * still windowless -- the frame dump never needs a visible window. */
+        if (a_eglGetPlatformDisplayEXT)
+            E.display = headless_display(a_eglGetPlatformDisplayEXT(0x31DD /* EGL_PLATFORM_SURFACELESS_MESA */, NULL, NULL), "surfaceless");
+        if (!E.display && a_eglGetPlatformDisplayEXT)
+            E.display = headless_display(a_eglGetPlatformDisplayEXT(0x313F /* EGL_PLATFORM_DEVICE_EXT */, NULL, NULL), "device");
+        if (!E.display && a_eglGetDisplay)
+            E.display = headless_display(a_eglGetDisplay(NULL /* EGL_DEFAULT_DISPLAY */), "default / X11");
         if (!E.display) tl_log_line("egl: no display (surfaceless, device and X11 all failed); continuing without GL");
 #else
         /* macOS: ANGLE over Metal */
