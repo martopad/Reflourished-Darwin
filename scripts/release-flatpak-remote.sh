@@ -65,12 +65,17 @@ KEY_B64="$(gpg --export "$KEY" | base64 -w0)"
     printf 'GPGKey=%s\n' "$KEY_B64"
 } > "$CHECKOUT/flatpak-remote.flatpakrepo"
 
+# The standalone armored key next to it: the docs' --gpg-import fallback needs a
+# file a player can point at, and the GPGKey= field inside the .flatpakrepo is
+# base64 of the binary export -- not something gpg or flatpak --gpg-import reads.
+gpg --armor --export "$KEY" > "$CHECKOUT/rfl-pubkey.asc"
+
 # 5. Commit and push. Never force: this repo's history is the audit trail of what
 #    the remote served, and Pages serves whatever main says the moment it lands.
 REFS="$(ostree --repo="$WORK/repo" refs)"
 REF_NAME="$(printf '%s\n' "$REFS" | awk '/^app\//{print $1; exit}')"
-REF_COMMIT="$(ostree --repo="$WORK/repo" rev-parse "$REF_NAME")"
 [ -n "$REF_NAME" ] || { echo "release-flatpak-remote: FAIL no app ref in $WORK/repo" >&2; exit 1; }
+REF_COMMIT="$(ostree --repo="$WORK/repo" rev-parse "$REF_NAME")"
 cd "$CHECKOUT"
 git add -A
 if git diff --cached --quiet; then

@@ -134,24 +134,28 @@ URL add has no key to verify with):
     flatpak --user remote-add --if-not-exists rfl --from /tmp/rfl.flatpakrepo
     flatpak --user install -y rfl io.github.martopad.reflourished-darwin
 
-On a machine whose flatpak keyring import misbehaves, `--gpg-import` with the
-exported public key is the alternative (`flatpak --user remote-add --if-not-exists
-rfl --gpg-import=pubkey.asc https://martopad.github.io/flatpak-remote/`).
+On a machine whose flatpak keyring import misbehaves, the standalone armored
+key at the repo root is the alternative:
+
+    curl -Lso /tmp/rfl-pubkey.asc https://martopad.github.io/flatpak-remote/rfl-pubkey.asc
+    flatpak --user remote-add --if-not-exists rfl --gpg-import=/tmp/rfl-pubkey.asc https://martopad.github.io/flatpak-remote/
 
 Both the commit and the summary are GPG-signed (ed25519, key "Reflourished
 Linux Flatpak Remote"; the private half lives in the build machine's keyring
 only, never in the repo) — flatpak's gpg-verify refuses unsigned commits, so
-the remote cuts both signatures. The public half ships at the repo root inside
-`flatpak-remote.flatpakrepo` (`GPGKey=`), so a file-based `remote-add --from`
-carries it too.
+the remote cuts both signatures. The public half ships at the repo root twice:
+inside `flatpak-remote.flatpakrepo` (`GPGKey=`, base64 of the binary export) for
+a file-based `remote-add --from`, and standalone as `rfl-pubkey.asc` for the
+`--gpg-import` fallback.
 
 Cutting one is `scripts/release-flatpak-remote.sh <checkout-dir>`: it
 packages the current `RFL_OUT` build into a durable repo under
 `out/flatpak-remote/` (the same build the release bundles carry), signs the
 exported commit and the summary (`--generate-static-deltas --gpg-sign` —
 flatpak's gpg-verify refuses unsigned commits), rsyncs it into
-a checkout of `martopad/flatpak-remote` (`.git`, `state/` and `tmp/` are
-excluded from the delete), rewrites `flatpak-remote.flatpakrepo`, commits and
+a checkout of `martopad/flatpak-remote` (`.git`, `state/`, `tmp/` and ostree's
+transient `.lock` are excluded from the delete), rewrites
+`flatpak-remote.flatpakrepo` + `rfl-pubkey.asc`, commits and
 pushes. Pages serves the new summary as it lands; installed players pick the
 new commit up with `flatpak --user update`. The key defaults to the one named
 "Reflourished Linux Flatpak Remote" in the local keyring (`RFL_FP_REMOTE_KEY`
