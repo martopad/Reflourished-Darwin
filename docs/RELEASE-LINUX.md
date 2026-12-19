@@ -117,6 +117,35 @@ before the first release. The martopad namespace is this fork's own: a Flathub
 submission may never happen, and upstream may not want to own the Linux id. The
 iOS/Mac ids are governed by AGENTS.md and are not touched by any of this.
 
+## The flatpak remote
+
+The fork's own OSTree remote: the `martopad/flatpak-remote` GitHub repo, its
+main-branch root served by GitHub Pages at
+`https://martopad.github.io/flatpak-remote/`. The remote is generic on
+purpose — one OSTree repo can carry many apps, and `flatpak update`
+refreshes everything installed from it — so it is kept like an overlay repo,
+not tied to this one app. The players' side:
+
+    flatpak --user remote-add --if-not-exists rfl https://martopad.github.io/flatpak-remote/
+    flatpak --user install -y rfl io.github.martopad.reflourished-darwin
+
+The summary is GPG-signed (ed25519, key "Reflourished Linux Flatpak Remote";
+the private half lives in the build machine's keyring only, never in the
+repo). The public half ships at the repo root inside `flatpak-remote.flatpakrepo`
+(`GPGKey=`), so a file-based `remote-add --from` carries it too.
+
+Cutting one is `scripts/release-flatpak-remote.sh <checkout-dir>`: it
+packages the current `RFL_OUT` build into a durable repo under
+`out/flatpak-remote/` (the same build the release bundles carry), signs it
+with `build-update-repo --generate-static-deltas --gpg-sign`, rsyncs it into
+a checkout of `martopad/flatpak-remote` (`.git`, `state/` and `tmp/` are
+excluded from the delete), rewrites `flatpak-remote.flatpakrepo`, commits and
+pushes. Pages serves the new summary as it lands; installed players pick the
+new commit up with `flatpak --user update`. The key defaults to the one named
+"Reflourished Linux Flatpak Remote" in the local keyring (`RFL_FP_REMOTE_KEY`
+overrides); a public-only keyring is refused up front, because signing needs
+the private half and the remote must never go out unsigned.
+
 ## Traps learned
 
 - **appimagetool**: needs root or FUSE; in the compat container it runs as root with
@@ -150,7 +179,8 @@ this is the first thread to pull.
 
 ## What stays open
 
-- The flatpak repo decision (self-hosted bundle vs Flathub source-module manifest) —
-  the manifest in `flatpak/` is the self-hosted path.
+- The Flathub submission decision — the self-hosted path is now concrete: the
+  bundle from the release page, plus the `martopad/flatpak-remote` remote
+  (above) for updates. Flathub would still need a source-module manifest.
 - Deck UX verification only: controller path, PipeWire audio ear-check,
   suspend/resume lifecycle, flatpak-under-Steam display access (gamescope socket).
