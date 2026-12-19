@@ -1464,8 +1464,19 @@ static int b_mprotect(void *a, size_t l, int prot)
 static int b_madvise(void *a, size_t l, int adv)
 {
     mm_trace("madvise", a, l, adv, 0);
+#ifdef __linux__
+    /* Linux's MADV_* numbers are the kernel's own (MADV_DONTNEED is 4 on both), so the
+     * guest's advice passes straight through: DONTNEED really releases the pages -- the
+     * allocators release a range and expect it to come back clean -- and the rest are the
+     * kernel's hints. The Darwin anon_zap walk has no Linux equivalent to stand in for:
+     * the kernel does the zero-fill itself. */
+    TL_ERRNO_BEGIN(); int r = madvise(a, l, adv); int e = errno; TL_ERRNO_END();
+    mm_trace("madvise", a, l, adv, r ? e : 0);
+    return r;
+#else
     if (adv == 4) { anon_zap((uintptr_t)a, l); return 0; }  /* MADV_DONTNEED: zero-fill on next touch */
     return 0;                                                /* the rest are hints */
+#endif
 }
 static void *b_mremap(void *old, size_t olds, size_t news, int flags, void *newaddr)
 {
