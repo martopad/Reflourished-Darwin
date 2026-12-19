@@ -101,12 +101,14 @@ Checksums: `out/linux-old/SHA256SUMS` (the tarball also carries its own
 
 ## Publishing
 
-Self-hosted for now: a GitHub Release on the fork (tag `v<VERSION>`) with the three
-artifacts, `SHA256SUMS` and the release notes in the style of RELEASING.md. The
-Flatpak bundle is installed from the release page (`flatpak install --user <file>`);
-a Flathub submission would need the app rebuilt from source modules instead of the
-staged-binary manifest — a later step, deferred by the maintainer, as is the
-self-hosted-vs-Flathub decision itself.
+Self-hosted for now: a GitHub Release on the fork (tag `v<VERSION>-linux-x64` —
+the bare `v<VERSION>` belongs to upstream's releases, so the Linux tag carries
+the suffix) with the three artifacts, `SHA256SUMS` and the release notes in the
+style of RELEASING.md. The Flatpak bundle is installed from the release page
+(`flatpak install --user <file>`), or added once as the remote below and
+installed/updated from it; a Flathub submission would need the app rebuilt from
+source modules instead of the staged-binary manifest — a later step, deferred by
+the maintainer, as is the self-hosted-vs-Flathub decision itself.
 
 **The flatpak app-id is `io.github.martopad.reflourished-darwin`, and it is frozen.**
 The sandbox keeps player data under `~/.var/app/<app-id>/data/pvz2-reflourished-linux`,
