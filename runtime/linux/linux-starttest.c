@@ -27,6 +27,7 @@
 
 void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
+void tl_x64_crash_note(void) __attribute__((weak));   /* the glue's guest-call context, if it is linked in */
 
 /* Where a faulting instruction was and what the host stack looks like: the harness's only
  * diagnostic, since a core dump needs root to read. The top frames name the glue or the JIT. */
@@ -38,6 +39,7 @@ static void crash_handler(int sig, siginfo_t *si, void *uc)
     tl_log_line("CRASH: signal %d (%s), rip %p, fault address %p",
                 sig, strsignal(sig), (void *)(uintptr_t)u->uc_mcontext.gregs[REG_RIP], si->si_addr);
     backtrace_symbols_fd(bt, n < 0 ? 0 : n, 2);
+    if (tl_x64_crash_note) tl_x64_crash_note();   /* the guest's registers and call stack, as Windows' VEH does */
     _exit(128 + sig);
 }
 
@@ -75,6 +77,21 @@ static bool init(tl_lib *L, const char *what)
     return ok;
 }
 
+/* The reverse path, which the constructors and JNI_OnLoad above never exercise: they call guest code
+ * through tl_guest_call, but a host->guest callback goes through a 32-byte thunk and tl_x64_reverse.
+ * Wrap a guest function and call the wrapper as a host function; libNimble's JNI_OnLoad is a trivial
+ * version return, so re-running it is safe, and answering 0x10006 again is the round-trip evidence
+ * that the thunk path (and its stack alignment) works. */
+static void callback_smoke(tl_lib *L)
+{
+    void *fn = tl_ld_sym(L, "JNI_OnLoad");
+    if (!fn) { tl_log_line("start: callback smoke: no JNI_OnLoad"); return; }
+    int (*wrapper)(void *, void *) = (int (*)(void *, void *))(uintptr_t)tl_x64_host_fn((uint64_t)(uintptr_t)fn, "ill");
+    if (!wrapper) { tl_log_line("start: callback smoke: cannot wrap %s JNI_OnLoad", tl_ld_lib_name(L)); return; }
+    int v = wrapper(tl_jni_vm(), 0);
+    tl_log_line("start: callback smoke: %s JNI_OnLoad via host thunk -> %#x", tl_ld_lib_name(L), v);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s <lib dir> [data dir] [cache dir]\n", argv[0]); return 2; }
@@ -109,6 +126,7 @@ int main(int argc, char **argv)
     onload(nimble);
     if (onload(game) < 0) tl_log_line("start: libPVZ2 has no JNI_OnLoad");
     if (rfl) init(rfl, "libRFLib");
+    callback_smoke(nimble);   /* the host->guest reverse path: a thunk call, not tl_guest_call */
     tl_log_line("start: done, %zu unresolved imports", tl_ld_unresolved_count());
     return 0;
 }
