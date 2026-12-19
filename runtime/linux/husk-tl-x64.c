@@ -7,11 +7,13 @@
  * much as names:
  *
  *   - SysV AMD64 passes SIX integers (rdi rsi rdx rcx r8 r9) and EIGHT vector ones (xmm0-7), where Windows x64
- *     passes four of each. tl_x64_invoke therefore fills all six GP and all eight FP registers from the slots --
- *     each slot into its GP register AND its FP register, the dual-load trick unchanged -- and the stack arguments
- *     start at [rsp], with no 32-byte home area. Its contract widens with the counts: `slots` must have at least
- *     SIX readable entries for the GP registers and EIGHT for the FP ones (gather pads to eight; call_va passes a
- *     padded frame), or the register loads read past the array.
+ *     passes four of each, and the two classes count independently: tl_x64_invoke therefore reads the GP-class
+ *     arguments and the FP-class arguments from SEPARATE slot regions (gather lays them out that way), not from one
+ *     array read as both -- the dual-load trick the Windows port still uses conflates the classes, and a signature
+ *     whose first argument is a float then passes the float's bits where the callee's first pointer belongs (the
+ *     sincosf crash on the Deck). The stack arguments start at [rsp], with no 32-byte home area. Its contract
+ *     widens with the counts: `slots` must have at least SIXTEEN readable entries for the two register regions
+ *     (gather pads both; call_va passes a padded frame), or the register loads read past the array.
  *   - the 32-byte guest-callback thunks carry the context in r10, as on Windows: r10 and r11 are the scratch
  *     registers of both conventions, and the host's own rdi is a guest argument that must survive. tl_x64_reverse
  *     spills SIX GP and EIGHT FP registers -- spilling only 4+4, the Windows counts, would silently drop arguments
@@ -83,11 +85,14 @@ static uint64_t g_tp;                            /* the guest's thread pointer (
 /* ---------------------------------------------------- the SysV AMD64 call */
 
 /*
- * uint64_t tl_x64_invoke(void *fn, const uint64_t *slots, uint64_t n, void *xmm0_out)
- * Calls fn with n 64-bit arguments: the first six in rdi, rsi, rdx, rcx, r8 and r9, each of the first eight also in
- * its xmm register (the dual load, so the callee finds an argument whichever kind its signature says), the rest on
- * the stack from [rsp] -- no home area on SysV -- and returns rax, with xmm0 stored at xmm0_out (16 bytes).
- * `slots` has at least six readable entries for the GP registers and eight for the FP ones.
+ * uint64_t tl_x64_invoke(void *fn, const uint64_t *slots, uint64_t nstack, void *xmm0_out)
+ * Calls fn: the GP-class arguments from slots[0..5] into rdi, rsi, rdx, rcx, r8 and r9, the FP-class arguments
+ * from slots[8..15] into xmm0..xmm7, and the nstack overflow arguments (of either class, in declaration order,
+ * from slots[16..]) on the stack from [rsp] -- no home area on SysV -- returning rax with xmm0 at xmm0_out.
+ * The two argument regions are separate on purpose: one array read as both (the dual load this replaces) put a
+ * float argument in a GP register as well, so a signature whose first argument is a float passed its bits where
+ * the callee's first pointer argument belonged -- the sincosf crash on the Deck's first cutscene.
+ * `slots` has at least sixteen readable entries for the two register regions.
  */
 uint64_t tl_x64_invoke(void *fn, const uint64_t *slots, uint64_t n, void *xmm0_out);
 __asm__(
@@ -96,16 +101,16 @@ __asm__(
     "  push rbp\n  mov rbp, rsp\n"
     "  push rbx\n  push rsi\n  push rdi\n  push r12\n  push r13\n"   /* fn, slots, out: six pushes, so the area below is 8-mod-16 and the call lands aligned */
     "  mov rbx, rdi\n  mov r12, rsi\n  mov r13, rcx\n"               /* fn, slots, out */
-    "  mov rax, rdx\n  sub rax, 6\n  jg 1f\n  xor eax, eax\n"        /* rax = max(n - 6, 0) */
-    "1:\n  lea rcx, [rax*8 + 15]\n  and rcx, -16\n  or rcx, 8\n  sub rsp, rcx\n"   /* the stack arguments, 16-aligned with the 8 for the call's own alignment */
+    "  mov rax, rdx\n"                                               /* rax = nstack: the arguments that overflowed the registers */
+    "  lea rcx, [rax*8 + 15]\n  and rcx, -16\n  or rcx, 8\n  sub rsp, rcx\n"   /* the stack arguments, 16-aligned with the 8 for the call's own alignment */
     "  xor ecx, ecx\n"
-    "2:\n  cmp rcx, rax\n  jge 3f\n  mov r8, [r12 + rcx*8 + 48]\n  mov [rsp + rcx*8], r8\n"   /* slot 6+i at 48+8i; no home area on SysV: the arguments start at [rsp] */
+    "2:\n  cmp rcx, rax\n  jge 3f\n  mov r8, [r12 + rcx*8 + 128]\n  mov [rsp + rcx*8], r8\n"   /* slot 16+i at 128+8i; no home area on SysV: the arguments start at [rsp] */
     "  inc rcx\n  jmp 2b\n"
     "3:\n  mov rdi, [r12]\n  mov rsi, [r12+8]\n  mov rdx, [r12+16]\n"
     "  mov rcx, [r12+24]\n  mov r8, [r12+32]\n  mov r9, [r12+40]\n"
-    "  movq xmm0, rdi\n  movq xmm1, rsi\n  movq xmm2, rdx\n  movq xmm3, rcx\n"
-    "  movq xmm4, r8\n  movq xmm5, r9\n"
-    "  movq xmm6, [r12+48]\n  movq xmm7, [r12+56]\n"                 /* the slots past the GP registers, if any */
+    "  movq xmm0, [r12+64]\n  movq xmm1, [r12+72]\n  movq xmm2, [r12+80]\n  movq xmm3, [r12+88]\n"
+    "  movq xmm4, [r12+96]\n  movq xmm5, [r12+104]\n"
+    "  movq xmm6, [r12+112]\n  movq xmm7, [r12+120]\n"               /* the FP-class arguments, their own region */
     "  call rbx\n"
     "  movdqu [r13], xmm0\n"
     "  lea rsp, [rbp - 40]\n  pop r13\n  pop r12\n  pop rdi\n  pop rsi\n  pop rbx\n  pop rbp\n  ret\n"
@@ -146,26 +151,34 @@ static const char *inner_sig(const char *p, const char **after)
     return r ? r : "v";
 }
 
-/* The arguments of a guest-to-host call, in host order, from the CPU by `sig` (past its return letter). */
+/* The arguments of a guest-to-host call, from the CPU by `sig` (past its return letter), in the two regions
+ * tl_x64_invoke reads: GP-class arguments in order at slots[0..] (the guest's x0..x7), FP-class in order at
+ * slots[8..] (the guest's v0..v7), and whatever overflows the six GP or eight FP host registers at slots[16..]
+ * in declaration order. Returns the stack-argument count. The classes keep their own counters because the host
+ * conventions do: SysV passes them in independent register files, and one shared index conflates them. */
 static int gather(const CPU *c, const char *sig, uint64_t *slots, int cap)
 {
-    int ngr = 0, nfr = 0, n = 0;
+    int ngr = 0, nfr = 0, nstk = 0;
     const uint64_t *stk = (const uint64_t *)(uintptr_t)c->x[31];
-    for (const char *p = sig; *p && n < cap; p++) {
+    for (const char *p = sig; *p; p++) {
         uint64_t v;
-        if (*p == 'f') v = nfr < 8 ? c->v[nfr++].s[0] : (uint32_t)*stk++;
-        else if (*p == 'd') v = nfr < 8 ? c->v[nfr++].df[0] : *stk++;
+        bool fp = (*p == 'f' || *p == 'd');
+        if (*p == 'f') v = nfr < 8 ? (uint64_t)c->v[nfr].s[0] : (uint64_t)(uint32_t)*stk++;
+        else if (*p == 'd') v = nfr < 8 ? c->v[nfr].df[0] : *stk++;
         else if (*p == 'F') {
-            uint64_t g = ngr < 8 ? c->x[ngr++] : *stk++;
+            uint64_t g = ngr < 8 ? c->x[ngr] : *stk++;
             const char *in = inner_sig(p, &p);
             v = (uint64_t)(uintptr_t)tl_x64_host_fn(g, in);
         }
-        else v = narrow(*p, ngr < 8 ? c->x[ngr++] : *stk++);
-        slots[n++] = v;
+        else v = narrow(*p, ngr < 8 ? c->x[ngr] : *stk++);
+        if (fp) { if (nfr < 8) slots[8 + nfr] = v; else if (16 + nstk < cap) slots[16 + nstk++] = v; }
+        else { if (ngr < 6) slots[ngr] = v; else if (16 + nstk < cap) slots[16 + nstk++] = v; }
+        if (fp) nfr++; else ngr++;
     }
-    /* invoke reads slots[0..5] as GP and slots[0..7] as FP: pad to eight so neither reads past the array. */
-    while (n < 8) slots[n++] = 0;
-    return n;
+    /* invoke reads six GP and eight FP slots whatever the signature: pad both regions to the counts. */
+    for (int i = ngr < 6 ? ngr : 6; i < 6; i++) slots[i] = 0;
+    for (int i = nfr < 8 ? nfr : 8; i < 8; i++) slots[8 + i] = 0;
+    return nstk;
 }
 
 static void put_result(CPU *c, char t, uint64_t rax, const uint64_t xmm[2])
@@ -186,8 +199,8 @@ static void call_va(CPU *c, const entry *e)
     tl_va_frame f;
     for (int i = 0; i < 8; i++) { f.gp[i] = c->x[i]; memcpy(&f.fp[i], &c->v[i], 16); }
     f.stack = (void *)(uintptr_t)c->x[31];
-    uint64_t slots[8] = { (uint64_t)(uintptr_t)&f, 0, 0, 0, 0, 0, 0, 0 }, xmm[2];
-    uint64_t rax = tl_x64_invoke(e->fn, slots, 1, xmm);
+    uint64_t slots[16] = { (uint64_t)(uintptr_t)&f }, xmm[2];   /* one GP argument, no FP ones, no stack ones */
+    uint64_t rax = tl_x64_invoke(e->fn, slots, 0, xmm);
     /* the implementation returns an integer or a double: both go back, the guest reads the one it expects */
     c->x[0] = rax;
     memset(&c->v[0], 0, 16); c->v[0].df[0] = xmm[0];
@@ -210,8 +223,8 @@ static void on_svc(CPU *c, uint32_t imm)
         c->x[0] = 0;
         return;
     }
-    uint64_t slots[24], xmm[2];
-    int n = gather(c, e->sig + 1, slots, 24);
+    uint64_t slots[32], xmm[2];
+    int n = gather(c, e->sig + 1, slots, 32);
     if (e->trace && g_trace_left > 0 && !strncmp(e->name, "inflate", 7) && slots[0]) {
         /* z_stream as the guest lays it out: next_in, avail_in, total_in, next_out, avail_out */
         const uint8_t *zs = (const uint8_t *)(uintptr_t)slots[0];
