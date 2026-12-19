@@ -77,7 +77,12 @@ game's libraries into the fixed-address RWX region (0x5A0000000000, the same add
 Windows x64 build reserves), translates 97636 functions across the five code ranges into one
 cached module, and then runs the constructors and `JNI_OnLoad` **as translated code** — the
 gate: libNimble's `JNI_OnLoad` returns 0x10006 and libPVZ2's returns 0x10004, the moment the
-port's guest first executes. The translation glue is `runtime/linux/husk-tl-x64.c`, the SysV
+port's guest first executes. The constructors complete unless an "undefined instruction" line
+intervenes: `on_undef` skips the offending instruction (sets pc to the stop sentinel) so the
+constructor returns normally, and `init_locked` does not propagate per-constructor outcomes —
+shared with the Windows path, not a Phase 2 regression. A callback smoke test then exercises
+the host→guest reverse path (a 32-byte thunk through `tl_x64_reverse`), which the constructors
+and `JNI_OnLoad` never touch. The translation glue is `runtime/linux/husk-tl-x64.c`, the SysV
 port of the Windows `runtime/win/x64/husk-tl-x64.c` (stub page, `tl_x64_invoke`/`tl_x64_reverse`,
 thunks, ScarletNX module cache under the data dir); the virtual-x18 slot is a pthread key
 (`husk-tl-ld.c`), so x18-using instructions are rewritten and the per-library warning is gone;
@@ -93,5 +98,8 @@ option and answers EINVAL (callers ignore the result; the runtime check belongs 
 phase); the link emits a `DT_TEXTREL in a PIE` warning for the guest libraries, harmless
 because the single RWX view applies the guest's DT_TEXTREL relocations in place with no view
 trick (the loader parses the flag into `textrel` — `runtime/src/translation-layer/husk-tl-elf.c`
-— with no consumer in `runtime/src` yet). Not yet: the host glue (window, input, OBB download,
+— with no consumer in `runtime/src` yet); `jni#94` (GetFieldID) is carried as `"llll"` verbatim
+from the working Windows table — whether its arity matches ART's real `GetFieldID` is a
+follow-up against the real JNI table, not a Phase 2 change (it gate-passed on Windows as-is).
+Not yet: the host glue (window, input, OBB download,
 audio, update feed), the 57 unresolved imports, and anything a running game has to show.
