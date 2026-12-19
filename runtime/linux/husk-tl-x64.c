@@ -825,6 +825,22 @@ void tl_x64_crash_note(void)
                     (unsigned long long)c->x[i + 4], (unsigned long long)c->x[i + 5]);
 }
 
+/* The guest function whose translated code faulted at host_rip (inside the recompiler's arena): the pc the CPU
+ * recorded is the last block boundary, which can be a caller -- the faulting instruction belongs to a deeper
+ * function, and naming it is what says which guest code dereferenced the NULL. */
+void tl_x64_crash_fn(uint64_t host_rip)
+{
+    if (!g_mod) return;
+    uint64_t gs = 0, ge = 0, off = 0;
+    if (snx_recompiled_host_function(g_mod, host_rip, &gs, &ge, &off)) {
+        const char *fl = NULL; const void *fsa = NULL;
+        const char *fsym = tl_ld_symbol_at((const void *)(uintptr_t)gs, &fl, &fsa);
+        tl_log_line("CRASH: faulting guest fn %#llx-%#llx, host code +0x%llx (%s %s)", (unsigned long long)gs,
+                    (unsigned long long)ge, (unsigned long long)off, fl ? fl : "?", fsym ? fsym : "?");
+    } else
+        tl_log_line("CRASH: faulting code is not a function's (JIT/wrapper), host rip %#llx", (unsigned long long)host_rip);
+}
+
 /* The fault guard's snapshot (husk-tl-pvz2.c): a fault inside translated code longjmps past tl_guest_call_regs8, so the
  * guard puts the CPU and the nesting depth back as they were when it went up. */
 typedef struct { CPU cpu; int depth; int has; } x64_mark;

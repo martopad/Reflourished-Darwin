@@ -25,6 +25,7 @@
 void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
 void tl_x64_crash_note(void) __attribute__((weak));   /* the glue's guest-call context, if linked in */
+void tl_x64_crash_fn(uint64_t host_rip) __attribute__((weak));   /* the guest function at a host code address */
 
 /* Where a faulting instruction was, the host stack, and the guest's registers and call stack:
  * the driver's only diagnostic, since a core dump needs root to read. */
@@ -36,7 +37,38 @@ static void crash_handler(int sig, siginfo_t *si, void *uc)
     tl_log_line("CRASH: signal %d (%s), rip %p, fault address %p",
                 sig, strsignal(sig), (void *)(uintptr_t)u->uc_mcontext.gregs[REG_RIP], si->si_addr);
     backtrace_symbols_fd(bt, n < 0 ? 0 : n, 2);
+    /* the host registers at the fault: the fault address is usually a NULL register read, and which
+     * register was NULL says which guest value the translated code dereferenced */
+    static const int gr[] = { REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15 };
+    for (int i = 0; i < 8; i++)
+        tl_log_line("CRASH: host r%-2d %016llx", 8 + i, (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[gr[i]]);
+    tl_log_line("CRASH: host rax %016llx rbx %016llx rcx %016llx rdx %016llx rsi %016llx rdi %016llx rbp %016llx rsp %016llx",
+                (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RAX], (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RBX],
+                (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RCX], (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RDX],
+                (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RSI], (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RDI],
+                (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RBP], (unsigned long long)(uintptr_t)u->uc_mcontext.gregs[REG_RSP]);
+    /* the mapping the faulting instruction lives in (anonymous = the recompiler's JIT arena or a thunk
+     * page; a file = host code), and the bytes around it: the faulting instruction itself */
+    {
+        FILE *maps = fopen("/proc/self/maps", "r");
+        char line[512];
+        uintptr_t rip = (uintptr_t)u->uc_mcontext.gregs[REG_RIP];
+        if (maps) {
+            while (fgets(line, sizeof(line), maps)) {
+                unsigned long s, e;
+                if (sscanf(line, "%lx-%lx", &s, &e) == 2 && s <= rip && rip < e && strchr(line, 'x')) {
+                    tl_log_line("CRASH: rip map: %s", line);
+                    break;
+                }
+            }
+            fclose(maps);
+        }
+        const uint8_t *p = (const uint8_t *)(rip - 16);
+        tl_log_line("CRASH: rip-16: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x | %02x %02x %02x %02x",
+                    p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15], p[16], p[17], p[18], p[19]);
+    }
     if (tl_x64_crash_note) tl_x64_crash_note();
+    if (tl_x64_crash_fn) tl_x64_crash_fn((uintptr_t)u->uc_mcontext.gregs[REG_RIP]);
     _exit(128 + sig);
 }
 
