@@ -106,3 +106,32 @@ Phase 5 packaging (bare binary, Flatpak, desktop entry) is ahead; until then the
 rule holds — build and run inside `pvz2-build`. The gamepad path exists in the runtime but
 has not been exercised on the Deck's controller, and audio initialises (the opensl player
 is created and destroyed in the logs) but has not been ear-verified.
+
+## Input: what the window host proves and what a Deck log must answer
+
+In-level interaction is proven on a desktop session: a scripted drag from the tutorial's
+seed packet onto the lawn plants a peashooter (frame diff, sun 100 -> 0, the tutorial
+advancing), through the same `tl_pvz2_touch` path the mouse uses. A Deck report of dead
+in-level input is therefore an environment question, not a driver one, and the host now
+logs the three signatures that separate them:
+
+- `linux: window geometry WxH (driver ...) vs surface 1748x804` at start-up -- a
+  compositor that scales the window (gamescope, Steam scaling) shows up here;
+- `linux: input: mouse down/up at (x,y)` for every press the session hands the host --
+  no lines in-level means the events stopped arriving (focus, grab);
+- `linux: input: SDL touch event ... -- unhandled by this host` for touch events on the
+  backend SDL2 delivers them on (X11/XInput2, Cocoa): taps arriving in that form would
+  otherwise be dropped in silence.
+
+The guest side already logs every touch it queues (`pvz2: touch phase ...`), so one log
+answers all three. Capture it on the Deck in desktop mode, reproduce, and send the file:
+
+    flatpak run io.github.martopad.reflourished-darwin 2>&1 | tee ~/pvz2-deck-input.log
+
+The gamepad is a second mouse on this host (`runtime/linux/pvz2-linux.c`): the sticks and
+dpad walk a virtual cursor over the surface emitting touch moves, and A/B/X/Y/Start tap at
+the cursor (triggers on their squeeze edges; Back/Guide unmapped -- Escape is the host's
+Back). No controller, or a host whose SDL cannot open the gamecontroller subsystem, leaves
+every path dormant: the host runs exactly as it did before pads existed. `pad-selftest.c`
+checks the mapping maths and that dormant behaviour with synthetic events (this box has no
+controller; a real one is a manual test: walk the cursor with the stick, plant with A).

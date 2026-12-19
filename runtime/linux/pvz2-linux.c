@@ -23,11 +23,15 @@
  *   TL_PVZ2_TAP_DELAY (seconds after the game started, default 3)
  *   TL_WINDOW_DEADLINE (seconds to first frame before falling back to X11, default 240)
  *   SDL_VIDEODRIVER (respect the user's choice: no backend probing, no fallback)
+ *
+ * A game controller is a second mouse: the sticks walk a virtual cursor over the
+ * surface and its buttons tap where the cursor stands (see the gamepad section).
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <math.h>
 #include <time.h>
 #include <unistd.h>
 #include <signal.h>
@@ -237,6 +241,141 @@ static void *tap_thread(void *arg)
     return NULL;
 }
 
+/* --------------------------------------------------------------- the gamepad */
+
+/* A controller is a second mouse, because touch is the only input the game answers:
+ * every host here (Mac, Windows, the tap script, the mouse) feeds tl_pvz2_touch, and
+ * the guest's whole input path is the engine's touch queue. So the pad drives a
+ * virtual cursor over the surface -- the sticks and dpad walk it, emitting the same
+ * touch-move the mouse's drag emits -- and its buttons are fingers: press sends
+ * touch-down, release sends touch-up, at wherever the cursor stands. A tap is a tap,
+ * a hold is a hold, and no level knows or cares that a pad did it (the mapping stays
+ * generic: no hotspots, no game-specific geometry).
+ *
+ * The mapping (Xbox names, which SDL's controller database reports for any pad):
+ *   left stick + dpad   walk the cursor (one clamped direction, stick-speed)
+ *   A (cross)           the primary tap -- confirm, pick up, plant
+ *   B (circle)          the cancel tap -- the same tap; what it cancels is whatever
+ *                       is under the cursor, which is the game's own semantics
+ *   X, Y, Start         taps like A (Start reaches the pause menu under the cursor)
+ *   Left/Right trigger  secondary taps on the squeeze edge (SDL2 gives them as axes
+ *                       resting at -1; pad_tick edges them like buttons)
+ *   Back/Guide          deliberately not mapped: the keyboard's Escape already is
+ *                       the host's Back (SDLK_ESCAPE -> tl_pvz2_request_escape)
+ *
+ * Optional-safe: with no controller connected -- or a box whose SDL cannot open the
+ * gamecontroller subsystem -- g_pad stays NULL and every path below is behind it, so
+ * the host runs exactly the code it ran before pads existed. */
+static SDL_GameController *g_pad;
+static float g_cur_x = GAME_W * 0.5f, g_cur_y = GAME_H * 0.5f;   /* the virtual cursor, mid-surface at start */
+
+#define PAD_DEADZONE 0.2f        /* SDL's axes rest inside ~0.1; 0.2 is drift-free and still responsive */
+#define PAD_SPEED 1100.0f        /* px/s at full deflection: the 1748-wide surface crosses in ~1.6 s */
+
+/* One axis with the deadzone taken out and the rest rescaled to the full range, so
+ * past the zone the stick still reaches speed 1. */
+static float pad_axis(float v)
+{
+    float a = fabsf(v);
+    if (a <= PAD_DEADZONE) return 0.0f;
+    return (v - (v > 0 ? PAD_DEADZONE : -PAD_DEADZONE)) / (1.0f - PAD_DEADZONE);
+}
+
+/* Stick and dpad into one clamped direction: the dpad is a digital nudge on top of
+ * the analog stick, and a corner of either is a straight diagonal, never faster. */
+static void pad_velocity(float lx, float ly, int dleft, int dright, int dup, int ddown, float *vx, float *vy)
+{
+    float x = lx + (float)(dright - dleft), y = ly + (float)(ddown - dup);
+    if (x > 1.0f) x = 1.0f; if (x < -1.0f) x = -1.0f;
+    if (y > 1.0f) y = 1.0f; if (y < -1.0f) y = -1.0f;
+    *vx = x; *vy = y;
+}
+
+/* Which buttons tap at the cursor: the faces and Start. The dpad is not here (it
+ * walks, in pad_tick), the triggers are not here (SDL2 reports them as axes that
+ * rest at -1, so pad_tick edges them), and Back/Guide are unmapped on purpose. */
+static int pad_is_tap_button(int sdl_button)
+{
+    switch (sdl_button) {
+    case SDL_CONTROLLER_BUTTON_A: case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_X:
+    case SDL_CONTROLLER_BUTTON_Y: case SDL_CONTROLLER_BUTTON_START:
+        return 1;
+    default: return 0;
+    }
+}
+
+/* One loop tick: walk the cursor and tell the game where it is, and edge the
+ * triggers into taps. The move goes out even with no button down -- that is the
+ * cursor hovering, what a desktop's mouse sends, and the guest's queue merges
+ * consecutive moves, so a walking pad costs the game one record per frame at most. */
+static void pad_tick(float dt)
+{
+    if (!g_pad) return;
+    float vx, vy;
+    pad_velocity(pad_axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX)),
+                 pad_axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY)),
+                 SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT),
+                 SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT),
+                 SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_UP),
+                 SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN), &vx, &vy);
+    if (vx != 0.0f || vy != 0.0f) {
+        g_cur_x += vx * PAD_SPEED * dt;
+        g_cur_y += vy * PAD_SPEED * dt;
+        if (g_cur_x < 0.0f) g_cur_x = 0.0f; if (g_cur_x > GAME_W - 1.0f) g_cur_x = GAME_W - 1.0f;
+        if (g_cur_y < 0.0f) g_cur_y = 0.0f; if (g_cur_y > GAME_H - 1.0f) g_cur_y = GAME_H - 1.0f;
+        tl_pvz2_touch(1, 1, g_cur_x, g_cur_y);
+    }
+    /* SDL2's triggers are axes resting at -1 and pressed at +1 (SDL3 turned them
+     * into buttons; this SDL2 does not have those). A squeeze past the halfway mark
+     * is the press edge: touch down on it, touch up when the finger lets go, at the
+     * cursor -- a trigger tap with the same edges a face button has. */
+    static int trig_down[2];
+    const int trig_axis[2] = { SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT };
+    for (int i = 0; i < 2; i++) {
+        int down = SDL_GameControllerGetAxis(g_pad, trig_axis[i]) > 0.0f;
+        if (down && !trig_down[i]) { tl_pvz2_keyboard_dismissed(); tl_pvz2_touch(0, 1, g_cur_x, g_cur_y); }
+        else if (!down && trig_down[i]) tl_pvz2_touch(3, 1, g_cur_x, g_cur_y);
+        trig_down[i] = down;
+    }
+}
+
+/* The controller events, as the window's event loop sees them: one pad at a time
+ * (the first to arrive owns the cursor; a second is logged and ignored), buttons on
+ * their real edges so a quick press is never missed between polls. */
+static void pad_event(const SDL_Event *e)
+{
+    switch (e->type) {
+    case SDL_CONTROLLERDEVICEADDED:
+        if (!g_pad) {
+            g_pad = SDL_GameControllerOpen(e->cdevice.which);
+            if (g_pad) tl_log_line("linux: gamepad connected: %s -- the virtual cursor starts at (%.0f,%.0f)",
+                                   SDL_GameControllerName(g_pad), g_cur_x, g_cur_y);
+            else tl_log_line("linux: gamepad %d could not be opened: %s", e->cdevice.which, SDL_GetError());
+        } else {
+            tl_log_line("linux: a second controller (%d) is ignored: the cursor follows one pad", e->cdevice.which);
+        }
+        break;
+    case SDL_CONTROLLERDEVICEREMOVED:
+        if (g_pad && e->cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pad))) {
+            tl_log_line("linux: gamepad disconnected; the cursor stays at (%.0f,%.0f)", g_cur_x, g_cur_y);
+            SDL_GameControllerClose(g_pad);
+            g_pad = NULL;
+        }
+        break;
+    case SDL_CONTROLLERBUTTONDOWN:
+    case SDL_CONTROLLERBUTTONUP:
+        if (!g_pad || !pad_is_tap_button(e->cbutton.button)) break;
+        if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+            tl_pvz2_keyboard_dismissed();   /* a press ends the previous edit (see do_tap) */
+            tl_pvz2_touch(0, 1, g_cur_x, g_cur_y);
+        } else {
+            tl_pvz2_touch(3, 1, g_cur_x, g_cur_y);
+        }
+        break;
+    default: break;
+    }
+}
+
 /* --------------------------------------------------------------- the game thread */
 
 static void *game_thread(void *arg)
@@ -308,7 +447,15 @@ int main(int argc, char **argv)
         }
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "linux: SDL_Init: %s\n", SDL_GetError()); return 1; }
+    /* The gamepad subsystem is asked for alongside video, but it must not be able to
+     * take the window down with it: a box with no controller (or no udev access for
+     * SDL's joystick layer) still has to run. If the combined init fails and video
+     * did not come up with it, that is a real failure; otherwise carry on pad-less --
+     * g_pad stays NULL and every pad path is behind it. */
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+        if (!SDL_WasInit(SDL_INIT_VIDEO)) { fprintf(stderr, "linux: SDL_Init: %s\n", SDL_GetError()); return 1; }
+        tl_log_line("linux: the gamecontroller subsystem failed (%s); running without a gamepad", SDL_GetError());
+    }
 
     SDL_Window *win = SDL_CreateWindow("PvZ2 Reflourished (Linux x64)",
                                        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -333,6 +480,17 @@ int main(int argc, char **argv)
                     wm.subsystem == SDL_SYSWM_X11 ? (unsigned long)wm.info.x11.window : 0, native);
     }
     if (!native) { fprintf(stderr, "linux: the window has no native handle\n"); return 1; }
+
+    /* The geometry the session actually gave the window, next to the surface's: a
+     * compositor that scales the window (gamescope, Steam's own scaling) shows up
+     * here as a window size that is not the surface's, which is the first thing a
+     * remote log needs to see when taps land in the wrong place. */
+    {
+        int ww = 0, wh = 0;
+        SDL_GetWindowSize(win, &ww, &wh);
+        tl_log_line("linux: window geometry %dx%d (driver %s) vs surface %dx%d",
+                    ww, wh, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?", GAME_W, GAME_H);
+    }
 
     tl_ga_config cfg = {
         .apk_path = apk,
@@ -360,6 +518,7 @@ int main(int argc, char **argv)
      * this only moves input and keeps the window alive. */
     double t0 = now_s(), deadline = getenv("TL_WINDOW_DEADLINE") ? atof(getenv("TL_WINDOW_DEADLINE")) : 240.0;
     int last_report = -1;
+    double last_tick = now_s();
     while (!g_quit) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -370,7 +529,10 @@ int main(int argc, char **argv)
                 break;
             case SDL_MOUSEBUTTONDOWN:
                 /* 1:1: the window is the surface's own size and never changes (the
-                 * start-up rule), so window pixels are surface pixels. */
+                 * start-up rule), so window pixels are surface pixels. The line is the
+                 * evidence a remote log needs: what the session handed the host, before
+                 * any mapping of ours could hide it. */
+                tl_log_line("linux: input: mouse down at (%d,%d)", e.button.x, e.button.y);
                 tl_pvz2_keyboard_dismissed();   /* a press ends the previous edit (see do_tap) */
                 tl_pvz2_touch(0, 1, (float)e.button.x, (float)e.button.y);
                 break;
@@ -379,7 +541,26 @@ int main(int argc, char **argv)
                     tl_pvz2_touch(1, 1, (float)e.motion.x, (float)e.motion.y);
                 break;
             case SDL_MOUSEBUTTONUP:
+                tl_log_line("linux: input: mouse up at (%d,%d)", e.button.x, e.button.y);
                 tl_pvz2_touch(3, 1, (float)e.button.x, (float)e.button.y);
+                break;
+            case SDL_FINGERDOWN:
+            case SDL_FINGERUP:
+            case SDL_FINGERMOTION:
+                /* SDL2 carries touch as its own events on some backends (X11/XInput2,
+                 * Cocoa) and as mouse events on others. This host maps the mouse ones;
+                 * a backend that delivers touch here would otherwise drop every tap in
+                 * silence, so the ignored ones are logged with their coordinates (SDL2's
+                 * are normalized 0..1): a Deck log then says whether the taps arrived
+                 * in a form we do not read. */
+                tl_log_line("linux: input: SDL touch event %d at (%.3f,%.3f) finger %llu -- unhandled by this host",
+                            e.type, e.tfinger.x, e.tfinger.y, (unsigned long long)e.tfinger.fingerId);
+                break;
+            case SDL_CONTROLLERDEVICEADDED:
+            case SDL_CONTROLLERDEVICEREMOVED:
+            case SDL_CONTROLLERBUTTONDOWN:
+            case SDL_CONTROLLERBUTTONUP:
+                pad_event(&e);
                 break;
             case SDL_TEXTINPUT:
                 /* Typed characters: the IME's commit while the game's field has the
@@ -416,6 +597,11 @@ int main(int argc, char **argv)
             }
         }
         int t = (int)(now_s() - t0);
+        /* The pad's walk integrates on real elapsed time, clamped: a stall (a frame
+         * dump, a translation hitch) must not teleport the cursor across the lawn. */
+        double dt = now_s() - last_tick; last_tick = now_s();
+        if (dt > 0.1) dt = 0.1;
+        pad_tick((float)dt);
         if (t != last_report && t % 10 == 0) {
             last_report = t;
             tl_log_line("linux: t=%ds started=%d frames=%lu", t, tl_pvz2_started(), tl_pvz2_frames());
