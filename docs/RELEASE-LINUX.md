@@ -126,20 +126,30 @@ main-branch root served by GitHub Pages at
 `https://martopad.github.io/flatpak-remote/`. The remote is generic on
 purpose — one OSTree repo can carry many apps, and `flatpak update`
 refreshes everything installed from it — so it is kept like an overlay repo,
-not tied to this one app. The players' side:
+not tied to this one app. The players' side — the `.flatpakrepo` file at the
+repo root carries the public key, so the add verifies from the file (a bare
+URL add has no key to verify with):
 
-    flatpak --user remote-add --if-not-exists rfl https://martopad.github.io/flatpak-remote/
+    curl -Lso /tmp/rfl.flatpakrepo https://martopad.github.io/flatpak-remote/flatpak-remote.flatpakrepo
+    flatpak --user remote-add --if-not-exists rfl --from /tmp/rfl.flatpakrepo
     flatpak --user install -y rfl io.github.martopad.reflourished-darwin
 
-The summary is GPG-signed (ed25519, key "Reflourished Linux Flatpak Remote";
-the private half lives in the build machine's keyring only, never in the
-repo). The public half ships at the repo root inside `flatpak-remote.flatpakrepo`
-(`GPGKey=`), so a file-based `remote-add --from` carries it too.
+On a machine whose flatpak keyring import misbehaves, `--gpg-import` with the
+exported public key is the alternative (`flatpak --user remote-add --if-not-exists
+rfl --gpg-import=pubkey.asc https://martopad.github.io/flatpak-remote/`).
+
+Both the commit and the summary are GPG-signed (ed25519, key "Reflourished
+Linux Flatpak Remote"; the private half lives in the build machine's keyring
+only, never in the repo) — flatpak's gpg-verify refuses unsigned commits, so
+the remote cuts both signatures. The public half ships at the repo root inside
+`flatpak-remote.flatpakrepo` (`GPGKey=`), so a file-based `remote-add --from`
+carries it too.
 
 Cutting one is `scripts/release-flatpak-remote.sh <checkout-dir>`: it
 packages the current `RFL_OUT` build into a durable repo under
-`out/flatpak-remote/` (the same build the release bundles carry), signs it
-with `build-update-repo --generate-static-deltas --gpg-sign`, rsyncs it into
+`out/flatpak-remote/` (the same build the release bundles carry), signs the
+exported commit and the summary (`--generate-static-deltas --gpg-sign` —
+flatpak's gpg-verify refuses unsigned commits), rsyncs it into
 a checkout of `martopad/flatpak-remote` (`.git`, `state/` and `tmp/` are
 excluded from the delete), rewrites `flatpak-remote.flatpakrepo`, commits and
 pushes. Pages serves the new summary as it lands; installed players pick the
