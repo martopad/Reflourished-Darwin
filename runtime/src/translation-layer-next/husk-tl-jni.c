@@ -1201,6 +1201,8 @@ static void guest_tables(void)
     for (int i = 0; i < 8; i++) if (g_vm_fns[i]) { snprintf(name, sizeof(name), "jvm#%d", i); g_vm_guest[i] = tl_x64_import(strdup(name), (void *)g_vm_fns[i]); }
     g_env.functions = g_env_guest;
     g_vm.functions = g_vm_guest;
+    /* cycle-4 diagnostic: the guest reads JavaVM->functions[6]; log what the tables hold. */
+    tl_log_line("x64: guest tables ran: g_vm_fns[6]=%p g_vm_guest[6]=%p", (void *)g_vm_fns[6], (void *)g_vm_guest[6]);
 }
 static pthread_once_t g_guest_once = PTHREAD_ONCE_INIT;
 #endif

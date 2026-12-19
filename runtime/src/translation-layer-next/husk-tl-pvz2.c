@@ -2577,7 +2577,13 @@ static int onload(tl_lib *L)
     typedef int (*fn_t)(void *, void *);
     fn_t fn = (fn_t)GUEST_FN(tl_ld_sym(L, "JNI_OnLoad"), "ill");
     if (!fn) return -1;
-    int v = fn(tl_jni_vm(), NULL);
+    /* cycle-4 diagnostic: the JavaVM the guest receives, whether it is the layer's own, and the
+     * GetEnv slot the guest's JNI_OnLoad will branch through. */
+    void *vm = tl_jni_vm();
+    const void *fns = vm ? *(const void *const *)vm : NULL;
+    tl_log_line("pvz2: diag: %s JNI_OnLoad vm=%p (is tl_jni_vm: %d) functions[6]=%p",
+                tl_ld_lib_name(L), vm, vm == tl_jni_vm(), fns ? ((const void *const *)fns)[6] : NULL);
+    int v = fn(vm, NULL);
     tl_log_line("pvz2: %s JNI_OnLoad -> %d", tl_ld_lib_name(L), v);
     return v;
 }

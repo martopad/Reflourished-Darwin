@@ -64,7 +64,13 @@ static int onload(tl_lib *L)
 {
     void *fn = tl_ld_sym(L, "JNI_OnLoad");
     if (!fn) return -1;
-    int v = (int)tl_guest_call((uint64_t)(uintptr_t)fn, "ill", (uint64_t)(uintptr_t)tl_jni_vm(), 0);
+    /* cycle-4 diagnostic: the JavaVM the guest receives, whether it is the layer's own, and the
+     * GetEnv slot the guest's JNI_OnLoad will branch through. */
+    void *vm = tl_jni_vm();
+    const void *fns = vm ? *(const void *const *)vm : NULL;
+    tl_log_line("start: diag: %s JNI_OnLoad vm=%p (is tl_jni_vm: %d) functions[6]=%p",
+                tl_ld_lib_name(L), vm, vm == tl_jni_vm(), fns ? ((const void *const *)fns)[6] : NULL);
+    int v = (int)tl_guest_call((uint64_t)(uintptr_t)fn, "ill", (uint64_t)(uintptr_t)vm, 0);
     tl_log_line("start: %s JNI_OnLoad -> %#x", tl_ld_lib_name(L), v);
     return v;
 }

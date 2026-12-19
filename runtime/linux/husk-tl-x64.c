@@ -403,7 +403,7 @@ const char *tl_x64_sig_of(const char *name)
     return s ? s->sig : NULL;
 }
 
-void *tl_x64_import(const char *name, void *host)
+static void *tl_x64_import_inner(const char *name, void *host)
 {
     if (!host) return NULL;
     if (!strcmp(name, "setjmp") || !strcmp(name, "_setjmp") || !strcmp(name, "sigsetjmp")) return (void *)(uintptr_t)tl_x64_guest_setjmp();
@@ -421,6 +421,15 @@ void *tl_x64_import(const char *name, void *host)
         return (void *)(uintptr_t)tl_x64_export(name, NULL, NULL);
     }
     return (void *)(uintptr_t)tl_x64_export(name, host, sig);
+}
+
+void *tl_x64_import(const char *name, void *host)
+{
+    void *r = tl_x64_import_inner(name, host);
+    /* The VM table's five imports decide whether the guest's JNI_OnLoad can reach GetEnv at all; log what
+     * each bound to, 0 when the stub page was not there yet (the driver's tables ran before the region). */
+    if (name && !strncmp(name, "jvm#", 4)) tl_log_line("x64: import %s -> %p", name, r);
+    return r;
 }
 
 /* ------------------------------------------------------------ guest calls */
