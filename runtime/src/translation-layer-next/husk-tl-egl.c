@@ -51,10 +51,19 @@ static struct {
     pthread_mutex_t lock;
 } E = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
+/* The windowed host's platform, set before the game starts (husk-tl-egl.h). A window
+ * surface only exists on the platform its window belongs to, so with a window the display
+ * is made there and never surfaceless or a device: g_wl_display is the Wayland wl_display
+ * when the window is Wayland's, NULL when it is X11's (the default display is X11's). */
+static void *g_wl_display;
+static int g_windowed;
+void tl_egl_set_window_platform(void *wl_display) { g_wl_display = wl_display; g_windowed = 1; }
+
 /* ANGLE's entry points */
 static void *(*a_eglGetProcAddress)(const char *);
 static EGLDisplay (*a_eglGetDisplay)(void *);          /* native EGL (Linux): the default/X11 display */
 static EGLDisplay (*a_eglGetPlatformDisplayEXT)(EGLenum, void *, const EGLint *);
+static EGLDisplay (*a_eglGetPlatformDisplay)(EGLenum, void *, const EGLint *);  /* EGL 1.5: Wayland's window needs it */
 static EGLBoolean (*a_eglInitialize)(EGLDisplay, EGLint *, EGLint *);
 static EGLBoolean (*a_eglTerminate)(EGLDisplay);
 static const char *(*a_eglQueryString)(EGLDisplay, EGLint);
@@ -110,6 +119,10 @@ bool tl_egl_init(const char *egl_path, const char *gles_path, const char *frame_
      * surfaceless/device platforms need eglGetPlatformDisplayEXT only when present.
      * Its absence is not fatal here the way it is for ANGLE. */
     if (!a_eglGetPlatformDisplayEXT) tl_log_line("egl: no eglGetPlatformDisplayEXT; the default display will be used");
+    /* EGL 1.5's eglGetPlatformDisplay: the one call that can hand back a Wayland
+     * display. A plain dlsym, so a library without it is only missing a path here
+     * and breaks nothing on the paths the display came from before. */
+    a_eglGetPlatformDisplay = dlsym(g, "eglGetPlatformDisplay");
 #else
     if (!a_eglGetPlatformDisplayEXT) { tl_log_line("egl: ANGLE has no eglGetPlatformDisplayEXT"); pthread_mutex_unlock(&E.lock); return false; }
 #endif
@@ -152,10 +165,29 @@ static EGLDisplay w_eglGetDisplay(void *native)
         E.display = a_eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, NULL, attribs);
         tl_log_line("egl: display %p (ANGLE over Direct3D 11)", E.display);
 #elif defined(__linux__)
-        /* Native EGL, headless first. The surfaceless and device platforms render to a
-         * pbuffer with no window at all; a driver without them (or a Mesa that cannot make
-         * a surfaceless screen, as here) falls back to the X11 default display, and a pbuffer
-         * on it is still windowless -- the frame dump never needs a visible window. */
+        /* A windowed host: the display must be the window's own platform, because a window
+         * surface only exists there -- a surfaceless or device display cannot make one, and
+         * eglGetDisplay(EGL_DEFAULT_DISPLAY) never yields a Wayland display. Wayland's window
+         * needs eglGetPlatformDisplay with its wl_display; X11's is the default display. */
+        if (g_windowed) {
+            if (g_wl_display && a_eglGetPlatformDisplay) {
+                E.display = a_eglGetPlatformDisplay(0x31D2 /* EGL_PLATFORM_WAYLAND */, g_wl_display, NULL);
+                if (E.display) tl_log_line("egl: display %p (wayland)", E.display);
+            }
+            if (!E.display && a_eglGetDisplay) {
+                E.display = a_eglGetDisplay(NULL /* EGL_DEFAULT_DISPLAY */);
+                if (E.display) tl_log_line("egl: display %p (default / X11)", E.display);
+            }
+            if (!E.display) tl_log_line("egl: no display (wayland and X11 both failed); continuing without GL");
+            EGLDisplay d0 = E.display;
+            pthread_mutex_unlock(&E.lock);
+            return d0;
+        }
+        /* Headless: surfaceless first, then device, then the X11 default display. The
+         * surfaceless and device platforms render to a pbuffer with no window at all; a
+         * driver without them (or a Mesa that cannot make a surfaceless screen, as here)
+         * falls back to the X11 default display, and a pbuffer on it is still windowless --
+         * the frame dump never needs a visible window. */
         if (a_eglGetPlatformDisplayEXT) {
             E.display = a_eglGetPlatformDisplayEXT(0x3133 /* EGL_MESA_platform_surfaceless */, NULL, NULL);
             if (E.display) tl_log_line("egl: display %p (surfaceless)", E.display);

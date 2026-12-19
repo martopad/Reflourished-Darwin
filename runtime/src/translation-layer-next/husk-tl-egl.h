@@ -31,6 +31,13 @@ void tl_egl_es31_shim(bool on);
 void tl_egl_offscreen_windows(bool on);     /* window surfaces are off-screen buffers: the layer belongs to another API (Vulkan) */
 bool tl_egl_init(const char *egl_path, const char *gles_path, const char *frame_dir, int frame_every);
 
+/* The windowed host's platform, before the game starts: wl_display when the window is
+ * Wayland's, NULL when it is X11's. A window surface only exists on the platform its
+ * window belongs to, so the display is then made there -- Wayland through
+ * eglGetPlatformDisplay, X11 through the default display -- and never surfaceless,
+ * which cannot make one. */
+void tl_egl_set_window_platform(void *wl_display);
+
 /* The address of a GLES/EGL function by name, adapters first, or NULL. */
 void *tl_egl_resolve(const char *name);
 
