@@ -24,17 +24,18 @@ cp "$ROOT/docs/banner/icon.png" "$SRC/icon.png"
 # refused the bind-mounted /home path on the container build (the repo and the bundle
 # below stay under out/). RFL_FP_BUILD/RFL_FP_REPO override both with durable dirs:
 # scripts/release-flatpak-remote.sh needs the exported repo to outlive this run so it
-# can sign and push it — the remote release is the same build, exported on purpose.
+# can sign and push it -- the remote release is the same build, exported on purpose.
 BUILD="${RFL_FP_BUILD:-$(mktemp -d "${TMPDIR:-/tmp}/flatpak-build-XXXXXX")}"
 REPO="${RFL_FP_REPO:-$(mktemp -d "${TMPDIR:-/tmp}/flatpak-repo-XXXXXX")}"
 mkdir -p "$BUILD" "$REPO"
 # --disable-rofiles-fuse: the read-only overlay flatpak-builder likes to use is bindfs,
 # which needs /dev/fuse; the container build has none.
-# Run from tmp: flatpak-builder keeps its state dir in the CWD and insists it shares a
-# filesystem with the build dir. On the pvz2-build container, run the script itself with
-# HOME on tmp (HOME=/tmp/fphome): bwrap inside flatpak-builder refuses every source under
-# the bind-mounted /home, the flatpak cache among them.
-( cd "${TMPDIR:-/tmp}" && flatpak-builder --repo="$REPO" --force-clean --disable-rofiles-fuse "$BUILD" \
+# Run from the build dir's parent: flatpak-builder keeps its state dir in the CWD and
+# insists it shares a filesystem with the build dir -- true for the tmp default (as
+# before) and for a durable RFL_FP_BUILD under out/. On the pvz2-build container, run
+# the script itself with HOME on tmp (HOME=/tmp/fphome): bwrap inside flatpak-builder
+# refuses every source under the bind-mounted /home, the flatpak cache among them.
+( cd "$(dirname "$BUILD")" && flatpak-builder --repo="$REPO" --force-clean --disable-rofiles-fuse "$BUILD" \
     "$ROOT/flatpak/io.github.martopad.reflourished-darwin.yml" )
 # The bundle's name must be the manifest's app-id: a bundle names the app it carries,
 # and `flatpak install` refuses a mismatch. The martopad namespace is this fork's own
