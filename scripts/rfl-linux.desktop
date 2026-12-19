@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PvZ2 Reflourished
+Comment=Plants vs. Zombies 2: Reflourished, translated to Linux x64
+Exec=rfl-launch.sh
+Icon=rfl
+Categories=Game;
+Terminal=false
