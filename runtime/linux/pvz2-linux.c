@@ -119,6 +119,12 @@ static void retry_on_x11(char **argv, const char *why)
  * game answers what a finger would. */
 static void do_tap(float x, float y)
 {
+    /* A press ends the previous edit, as dismissing Android's keyboard does -- the
+     * Mac and Windows hosts do the same (pvz2-macos.m, pvz2-windows.c). The name
+     * field validates and enables ACCEPT only once its edit has ended, so without
+     * this the Welcome dialog's ACCEPT stays greyed for ever on a touch-only host.
+     * The guest may start another edit if this press lands in a field. */
+    tl_pvz2_keyboard_dismissed();
     tl_pvz2_touch(0, 1, x, y);
     sleep_ms(120);
     tl_pvz2_touch(3, 1, x, y);
@@ -164,6 +170,7 @@ static void *tap_thread(void *arg)
         } else if (!strncmp(cmd, "drag:", 5)) {
             float x1, y1, x2, y2;
             if (sscanf(cmd + 5, "%f,%f,%f,%f", &x1, &y1, &x2, &y2) == 4) {
+                tl_pvz2_keyboard_dismissed();   /* a press ends the previous edit (see do_tap) */
                 tl_pvz2_touch(0, 1, x1, y1);
                 for (int i = 1; i <= 5; i++) {
                     sleep_ms(40);
@@ -308,6 +315,7 @@ int main(int argc, char **argv)
             case SDL_MOUSEBUTTONDOWN:
                 /* 1:1: the window is the surface's own size and never changes (the
                  * start-up rule), so window pixels are surface pixels. */
+                tl_pvz2_keyboard_dismissed();   /* a press ends the previous edit (see do_tap) */
                 tl_pvz2_touch(0, 1, (float)e.button.x, (float)e.button.y);
                 break;
             case SDL_MOUSEMOTION:
