@@ -91,7 +91,9 @@ def classify(t, typedefs, depth=0):
         letters = [classify(x, typedefs, depth + 1) for x in [ret] + ps]
         if any(len(l) != 1 or l in '!F?V*' for l in letters): return '!'
         return 'F{' + ''.join(letters) + '}'
-    if 'vector_size' in t or t.startswith('__m128'): return 'q'
+    # ext_vector_type(2) over u64 is how a 128-bit vector is spelled when the typedef's
+    # own name survives desugaring; it is the guest's long double, the 'q' of the table.
+    if 'vector_size' in t or 'ext_vector_type' in t or t.startswith('__m128'): return 'q'
     if '*' in t or '[' in t: return 'l'
     if t in INT: return INT[t]
     if t.startswith('enum '): return 'i'
