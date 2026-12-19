@@ -9,5 +9,5 @@ exec "${TL_LINUX_CC:-clang}" -std=gnu11 -g -O1 \
     -include "$H/compat/linux-compat.h" -I"$H/compat" \
     -I"$H/../src/translation-layer" -I"$H/../src/translation-layer-next" \
     -I"$H/../win/x64" \
-    -I"$H/../../out/linux/scarletnx/src" \
+    -I"${RFL_OUT:-$H/../../out/linux}/scarletnx/src" \
     -I"$H/../tools" "$f" "$@"

@@ -96,6 +96,37 @@ size_t tl_malloc_usable_size(const void *p);
 char *tl_strdup(const char *s);
 char *tl_strndup(const char *s, size_t n);
 
+/* strlcpy/strlcat entered glibc in 2.38; the bionic stand-in's symbol tables
+ * (husk-tl-bionic-str.c) name them on every host, so an older glibc (the bookworm
+ * compat build, 2.36) gets them here rather than failing to compile. */
+#if defined(__GLIBC__) && (__GLIBC__ < 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 38))
+#include <string.h>
+static inline size_t tl_strlcpy(char *d, const char *s, size_t n)
+{ size_t l = strlen(s); if (n) { size_t k = l < n - 1 ? l : n - 1; memcpy(d, s, k); d[k] = 0; } return l; }
+static inline size_t tl_strlcat(char *d, const char *s, size_t n)
+{ size_t dl = strnlen(d, n), sl = strlen(s); if (dl == n) return n + sl;
+  size_t r = sl >= n - dl ? n - dl - 1 : sl; memcpy(d + dl, s, r); d[dl + r] = 0; return dl + r; }
+#define strlcpy tl_strlcpy
+#define strlcat tl_strlcat
+#include <wchar.h>
+#include <wctype.h>
+static inline size_t tl_wcslcpy(wchar_t *d, const wchar_t *s, size_t n)
+{ size_t l = wcslen(s); if (n) { size_t k = l < n - 1 ? l : n - 1; wmemcpy(d, s, k); d[k] = 0; } return l; }
+static inline size_t tl_wcslcat(wchar_t *d, const wchar_t *s, size_t n)
+{ size_t dl = wcsnlen(d, n), sl = wcslen(s); if (dl == n) return n + sl;
+  size_t r = sl >= n - dl ? n - dl - 1 : sl; wmemcpy(d + dl, s, r); d[dl + r] = 0; return dl + r; }
+static inline int tl_wcscasecmp(const wchar_t *a, const wchar_t *b)
+{ for (;;) { int ca = towlower(*a), cb = towlower(*b);
+  if (ca != cb) return ca - cb; if (!*a) return 0; a++; b++; } }
+static inline int tl_wcsncasecmp(const wchar_t *a, const wchar_t *b, size_t n)
+{ for (size_t i = 0; i < n; i++) { if (a[i] != b[i] && towlower(a[i]) != towlower(b[i])) return towlower(a[i]) - towlower(b[i]);
+  if (!a[i]) return 0; } return 0; }
+#define wcslcpy tl_wcslcpy
+#define wcslcat tl_wcslcat
+#define wcscasecmp tl_wcscasecmp
+#define wcsncasecmp tl_wcsncasecmp
+#endif
+
 #ifndef TL_LINUX_COMPAT_IMPL
 #define malloc tl_malloc
 #define calloc tl_calloc

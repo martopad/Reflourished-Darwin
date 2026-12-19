@@ -14,7 +14,9 @@
 set -e
 H="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$H/../.." && pwd)"
-OUT="$REPO/out/linux"; OBJ="$OUT/obj"
+# RFL_OUT redirects the artifacts (the bookworm container builds to out/linux-old for the
+# older-glibc floor the release artifacts need; docs/TARGET_STEAM_DECK.md).
+OUT="${RFL_OUT:-$REPO/out/linux}"; OBJ="$OUT/obj"
 N="$H/../src/translation-layer-next"; T="$H/../src/translation-layer"
 mkdir -p "$OBJ"
 . "$H/sources-linux.sh"
@@ -31,6 +33,9 @@ esac
 # This find has no -nt (unknown predicate), so the mtimes are compared as numbers.
 newer_src() { [ "$(stat -c %Y "$1")" -gt "$(stat -c %Y "$2")" ]; }
 
+# ScarletNX first: the runtime's objects include its headers (cc.sh -I.../scarletnx/src).
+"$H/build-scarletnx.sh" "$OUT/scarletnx"
+
 n=0; OBJS=""
 for f in ${SRCS:-$LINUX_CORE $LINUX_GAME}; do
     o="$OBJ/$(basename "$f" | sed 's/\.c$//').o"
@@ -41,9 +46,6 @@ for f in ${SRCS:-$LINUX_CORE $LINUX_GAME}; do
     OBJS="$OBJS $o"
     n=$((n + 1))
 done
-
-# ScarletNX last, so a network failure still leaves the runtime's compile status visible.
-"$H/build-scarletnx.sh" "$OUT/scarletnx"
 
 if [ "$target" = starttest ] || [ "$target" = driver ] || [ "$target" = window ]; then
     # The link line: the runtime's objects, then ScarletNX's recompiler libraries. The archive
