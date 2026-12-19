@@ -1,13 +1,14 @@
 #!/bin/sh
 # Build the Linux x86-64 port's artifacts under out/linux. Phase 0 of the port
-# (runtime/linux/README.md): everything compiles; nothing runs yet.
+# (runtime/linux/README.md): everything compiles; nothing runs yet. Phase 1 adds the
+# `starttest` target: the objects plus the boot harness, linked (runtime/linux/README.md).
 #
-#   ./build-linux.sh
+#   ./build-linux.sh              # compile the runtime's objects
+#   ./build-linux.sh starttest    # compile, then link out/linux/rfl-linux-starttest
 #
 # The shared runtime's objects go to out/linux/obj, ScarletNX's checkout and its recompiler
 # libraries to out/linux/scarletnx (runtime/linux/build-scarletnx.sh). Objects are reused when
-# their source is older than the object; delete out/linux/obj for a from-scratch build. The
-# link of a program comes with the Linux host in a later phase.
+# their source is older than the object; delete out/linux/obj for a from-scratch build.
 set -e
 H="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$H/../.." && pwd)"
@@ -16,20 +17,48 @@ N="$H/../src/translation-layer-next"; T="$H/../src/translation-layer"
 mkdir -p "$OBJ"
 . "$H/sources-linux.sh"
 
+target="${1:-objects}"
+case "$target" in
+    objects) ;;
+    starttest) SRCS="$LINUX_CORE $LINUX_GAME $H/linux-starttest.c" ;;
+    *) echo "unknown target '$target' (want: objects, starttest)" >&2; exit 2 ;;
+esac
+
 # This find has no -nt (unknown predicate), so the mtimes are compared as numbers.
 newer_src() { [ "$(stat -c %Y "$1")" -gt "$(stat -c %Y "$2")" ]; }
 
-n=0
-for f in $LINUX_CORE $LINUX_GAME; do
+n=0; OBJS=""
+for f in ${SRCS:-$LINUX_CORE $LINUX_GAME}; do
     o="$OBJ/$(basename "$f" | sed 's/\.c$//').o"
     if [ ! -f "$o" ] || newer_src "$f" "$o"; then
         echo "  cc $(basename "$f")"
         "$H/cc.sh" "$f" -c -o "$o"
     fi
+    OBJS="$OBJS $o"
     n=$((n + 1))
 done
 
 # ScarletNX last, so a network failure still leaves the runtime's compile status visible.
 "$H/build-scarletnx.sh" "$OUT/scarletnx"
 
-echo "built $n runtime objects in $OBJ and the ScarletNX recompiler in $OUT/scarletnx/build/lib"
+if [ "$target" = starttest ]; then
+    # The link line: the runtime's objects, then ScarletNX's recompiler libraries. The archive
+    # order is the one the Windows x64 build uses (runtime/win/build-win.sh), inside one group
+    # so the libraries' mutual references resolve. The recompiler is not called by anything yet
+    # -- Phase 2 wires it in -- so its archives are inert here; -lz -lpthread -ldl -lm are the
+    # host's own, for the runtime's zip handling, threads and dlopen path.
+    SNX="$OUT/scarletnx/build/lib"
+    "$H/cc.sh" $OBJS \
+        -Wl,--start-group \
+        "$SNX/src/gnuabi/gnuabi-recompiler/libscarletnx-recompiler.a" \
+        "$SNX/src/gnuabi/gnuabi-recompiler/libsnx_recompiler_core.a" \
+        "$SNX/src/gnuabi/gnuabi-recompiler/libsnx_recompiler_jit.a" \
+        "$SNX/src/common/libsnx_recompiler_base.a" \
+        "$SNX/src/gnuabi/gnuabi-arm-backend/libsnx_arm_rt.a" \
+        "$SNX/src/gnuabi/gnuabi-arm-backend/libsnx_arm_decode.a" \
+        -Wl,--end-group -lz -lpthread -ldl -lm \
+        -o "$OUT/rfl-linux-starttest"
+    echo "linked $OUT/rfl-linux-starttest ($n objects)"
+else
+    echo "built $n runtime objects in $OBJ and the ScarletNX recompiler in $OUT/scarletnx/build/lib"
+fi
