@@ -25,13 +25,22 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
   (`c2057750a376efca3f983cdadb2c5ad6b060ab1f`), applies `runtime/win/x64/scarletnx/scarletnx.patch`,
   and builds `scarletnx-recompiler` natively. The libraries land in
   `<folder>/build/lib/src/gnuabi/gnuabi-recompiler/`.
-- `build-linux.sh` — the phase entry point, no arguments: builds the runtime sources first
-  (so a compile failure shows before the network is touched), ScarletNX last. Later phases add
-  the loader and the host glue here.
-- `husk-tl-linux-standins.c` — the Android framework pieces PvZ2 does not use and the
-  code-write emulation, answering "not here" the way `runtime/win/husk-tl-win-standins.c` does
-  for Windows (Linux's loader gives one RWX view, so the guest's stores need no emulation).
-  The aot stand-in comes with the loader phase.
+- `build-linux.sh [objects|starttest]` — the phase entry point: builds the runtime sources
+  first (so a compile failure shows before the network is touched), ScarletNX last. The
+  `starttest` target links `out/linux/rfl-linux-starttest`, the boot harness, against the
+  ScarletNX recompiler archives in the order the Windows x64 build uses.
+- `linux-starttest.c` — the boot harness (Phase 1): the Linux counterpart of
+  `runtime/win/win-starttest.c`. Loads the game's four libraries from an extracted
+  `lib/arm64-v8a` directory, walks their constructors in the driver's order, and stops where
+  translation stops: no guest code runs until Phase 2's recompiler.
+- `husk-tl-aot-linux.c` — the aot stand-in, block for block `runtime/win/husk-tl-aot-win.c`:
+  `tl_aot_ready` is false and the address helpers map a guest address into the library the
+  loader has at run time.
+- `husk-tl-linux-standins.c` — the Android framework pieces PvZ2 does not use, the
+  code-write emulation, the translation seam (`tl_x64_*`, `tl_guest_call*`) and the host
+  services (CDN, http, audio, EGL pool, level check), answering "not here" the way
+  `runtime/win/husk-tl-win-standins.c` and `runtime/win/x64/husk-tl-x64.c` do for Windows
+  (Linux's loader gives one RWX view, so the guest's stores need no emulation).
 - `tl-linux-compat.c` — the Linux implementations of the Darwin calls the runtime makes that
   Linux answers differently (the role `runtime/win/tl-win-compat.c` plays for Windows).
 - `compat/` — the headers the runtime includes that Linux does not carry, in the same shape as
@@ -58,10 +67,20 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
 
 ## Status
 
-Phase 1 of the Linux port: the source list, the compile command, the compat layer, the
-stand-ins, and ScarletNX at the pinned commit — all 44 sources in the list compile clean
-(`-fsyntax-only`), and `build-scarletnx.sh` produces `libscarletnx-recompiler.a` and
-`libsnx_recompiler_core.a`. Known gaps: the guest's own `setsockopt(SO_NOSIGPIPE)` reaches the
-Linux kernel as an unknown option and answers EINVAL (callers ignore the result; the runtime
-check belongs to the host phase). Not yet: the host glue (the `husk-tl-aot-linux.c` equivalent
-and the aot stand-in), the loader, the link line, and anything a running game has to show.
+Phase 1 of the Linux port is complete: the runtime boots. `./build-linux.sh starttest` links
+46 objects into `out/linux/rfl-linux-starttest`, and running it on an extracted
+`lib/arm64-v8a` directory maps and relocates all four of the game's libraries into the
+fixed-address RWX region (0x5A0000000000, the same address the Windows x64 build reserves),
+walks every constructor list (2 + 0 + 1046 + 41 entries), and reports 57 unresolved imports
+— the GL, OpenSLES and a few libc symbols the bionic tables do not carry, which Phase 2's
+recompiler resolves the way Windows' ANGLE wiring does. The deepest point reached is the
+loader's bookkeeping: the first guest instruction fetch is Phase 2's boundary, because every
+constructor and JNI_OnLoad is a guest call, and the translation stand-in logs the first one
+and returns 0.
+
+Known gaps: the guest's own `setsockopt(SO_NOSIGPIPE)` reaches the Linux kernel as an unknown
+option and answers EINVAL (callers ignore the result; the runtime check belongs to the host
+phase); the loader's `TLS_OUT_OF_INDEXES` check for the virtual x18 slot is Darwin-only, so
+the log warns once per library that x18-using instructions will not be rewritten (the slot
+check belongs to Phase 2, with the recompiler). Not yet: the host glue (window, input, OBB
+download, audio, update feed), and anything a running game has to show.
