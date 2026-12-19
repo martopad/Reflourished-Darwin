@@ -11,7 +11,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
 OUT="$1"; mkdir -p "$OUT"
-TOOL="$ROOT/out/linux/tools/appimagetool-x86_64.AppImage"
+COMPAT="${RFL_OUT:-$ROOT/out/linux}"
+TOOL="$COMPAT/tools/appimagetool-x86_64.AppImage"
 if [ ! -x "$TOOL" ]; then
     mkdir -p "$(dirname "$TOOL")"
     curl -sL -o "$TOOL" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
@@ -22,7 +23,7 @@ NAME="PvZ2-Reflourished-${GAME_VERSION}-Linux-x64"
 APPDIR="$OUT/appdir"
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib"
-cp "$ROOT/out/linux/rfl-linux-window" "$ROOT/out/linux/rfl-linux-driver" "$APPDIR/usr/bin/"
+cp "$COMPAT/rfl-linux-window" "$COMPAT/rfl-linux-driver" "$APPDIR/usr/bin/"
 cp "$ROOT/scripts/rfl-launch.sh" "$APPDIR/usr/bin/"
 chmod +x "$APPDIR/usr/bin/"*
 cp "$ROOT/scripts/rfl-linux.desktop" "$APPDIR/rfl-linux.desktop"

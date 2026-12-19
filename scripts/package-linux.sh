@@ -8,7 +8,7 @@ set -euo pipefail
 [ "$#" = 1 ] || { echo "usage: $0 <out-dir>" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
-OUT="$ROOT/out/linux"
+OUT="${RFL_OUT:-$ROOT/out/linux}"
 BIN="$OUT/rfl-linux-window"
 [ -f "$BIN" ] || { echo "no binary: build first (runtime/linux/build-linux.sh window)" >&2; exit 2; }
 NAME="PvZ2-Reflourished-${GAME_VERSION}-Linux-x64"
