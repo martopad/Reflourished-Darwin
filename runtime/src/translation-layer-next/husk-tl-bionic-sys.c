@@ -411,21 +411,24 @@ static int b_epoll_pwait(int epfd, guest_epoll_event *out, int max, int timeout_
  * 12, with data at +4 (measured on 6.18: epoll_wait writes exactly 12 bytes). So the fields
  * cross one by one through the host struct and no offset of either is assumed. The flag
  * values are the kernel's on both sides (EPOLLRDHUP 0x2000 and the rest), so they pass. */
-static int b_epoll_create1(int flags) { return epoll_create1(flags); }
+static int b_epoll_create1(int flags) { TL_ERRNO_BEGIN(); int r = epoll_create1(flags); TL_ERRNO_END(); return r; }
 static int b_epoll_create(int size) { if (size <= 0) { tl_set_guest_errno(22); return -1; } return b_epoll_create1(0); }
 static int b_epoll_ctl(int epfd, int op, int fd, const guest_epoll_event *ev)
 {
     struct epoll_event k;
     k.events = ev->events;
     k.data.u64 = ev->data;
-    return epoll_ctl(epfd, op, fd, &k);
+    /* The guest's errno is its own, published from the host's through the shim: without the
+     * wrapper the guest would see -1 with a stale errno, and an EINTR retry loop misbehaves. */
+    TL_ERRNO_BEGIN(); int r = epoll_ctl(epfd, op, fd, &k); TL_ERRNO_END();
+    return r;
 }
 static int b_epoll_pwait(int epfd, guest_epoll_event *out, int max, int timeout_ms, const void *mask)
 {
     if (max <= 0) { tl_set_guest_errno(22); return -1; }
     struct epoll_event *k = calloc((size_t)max, sizeof *k);
     if (!k) { tl_set_guest_errno(12); return -1; }
-    int r = mask ? epoll_pwait(epfd, k, max, timeout_ms, mask) : epoll_wait(epfd, k, max, timeout_ms);
+    TL_ERRNO_BEGIN(); int r = mask ? epoll_pwait(epfd, k, max, timeout_ms, mask) : epoll_wait(epfd, k, max, timeout_ms); TL_ERRNO_END();
     for (int i = 0; i < r; i++) { out[i].events = k[i].events; out[i].data = k[i].data.u64; }
     free(k);
     return r;
