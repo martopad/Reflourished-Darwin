@@ -1,0 +1,16 @@
+_exit (_exit): void (int) __attribute__=?void (int) __attribute__, (noreturn)=?(noreturn)
+_Exit (_Exit): void (int) __attribute__=?void (int) __attribute__, (noreturn)=?(noreturn)
+wcstold (b_wcstold): v2u64=?unsigned long long __attribute__((ext_vector_type(2)))
+div (div): div_t=!
+lldiv (lldiv): lldiv_t=!
+strtold (b_strtold): v2u64=?unsigned long long __attribute__((ext_vector_type(2)))
+strtold_l (b_strtold_l): v2u64=?unsigned long long __attribute__((ext_vector_type(2)))
+longjmp (longjmp): (noreturn)=?(noreturn)
+_longjmp (_longjmp): (noreturn)=?(noreturn)
+funopen (funopen): fpos_t (*)(void *, fpos_t, int)=!
+ldiv (ldiv): ldiv_t=!
+twalk (twalk): __action_fn_t=!
+inet_ntoa (inet_ntoa): struct in_addr=!
+pthread_exit (pthread_exit): (noreturn)=?(noreturn)
+mallinfo (b_mallinfo): b_mallinfo_t=!
+siglongjmp (longjmp): (noreturn)=?(noreturn)

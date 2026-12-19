@@ -987,6 +987,26 @@ void tl_vx18_set(uint64_t v)
 static inline uint32_t e_mrs_tsd(unsigned rt)        { return 0xAA1203E0u | rt; }
 static inline uint32_t e_and_tsd(unsigned r)         { (void)r; return 0xD503201Fu; }
 #else
+#if defined(__x86_64__)
+/*
+ * Linux x86-64: the virtual-x18 slot is a per-thread allocation the guest's x18 register points at
+ * (vx18_init below finds the key, the glue in husk-tl-x64.c points CPU.x[18] at the slot when it
+ * makes the thread's CPU). The stub's "mov rt, x18; ldr rt, [rt]" reads and writes the slot, and
+ * nothing else ever writes the guest's x18: every instruction naming it is rewritten. The key's
+ * destructor frees the slot when the thread ends.
+ */
+static pthread_key_t g_vx18_key;
+
+/* This thread's virtual-x18 slot, the 8 bytes the stub reads through x18; NULL before vx18_init. */
+uint64_t *tl_vx18_slot(void)
+{
+    if (g_vx18_off < 0) return NULL;
+    uint64_t *s = pthread_getspecific(g_vx18_key);
+    if (!s) { s = calloc(1, sizeof(*s)); if (s) pthread_setspecific(g_vx18_key, s); }
+    return s;
+}
+#endif
+
 static bool vx18_init(void)
 {
     if (g_vx18_off >= 0) return true;
@@ -1005,6 +1025,15 @@ static bool vx18_init(void)
     if (off < 0 || off > 32760) { pthread_key_delete(key); return false; }
     g_vx18_off = off;
     return true;
+#elif defined(__x86_64__)
+    /* Linux x86-64: the slot is the allocation tl_vx18_slot() makes, addressed at offset 0: the stub reads [x18]. */
+    static bool key_ready;
+    if (!key_ready) {
+        if (pthread_key_create(&g_vx18_key, free)) return false;
+        key_ready = true;
+    }
+    g_vx18_off = 0;
+    return true;
 #else
     return false;
 #endif
@@ -1018,6 +1047,9 @@ uint64_t tl_vx18_get(void)
     uintptr_t base;
     __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(base));
     return *(const volatile uint64_t *)((base & ~(uintptr_t)7) + (uintptr_t)g_vx18_off);
+#elif defined(__x86_64__)
+    uint64_t *s = tl_vx18_slot();
+    return s ? *s : 0;
 #else
     return 0;
 #endif
@@ -1029,13 +1061,22 @@ void tl_vx18_set(uint64_t v)
     uintptr_t base;
     __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(base));
     *(volatile uint64_t *)((base & ~(uintptr_t)7) + (uintptr_t)g_vx18_off) = v;
+#elif defined(__x86_64__)
+    uint64_t *s = tl_vx18_slot();
+    if (s) *s = v;
 #else
     (void)v;
 #endif
 }
 
+#if defined(__aarch64__)
 static inline uint32_t e_mrs_tsd(unsigned rt)        { return 0xD53BD060u | rt; }
 static inline uint32_t e_and_tsd(unsigned r)         { return 0x927DF000u | (r << 5) | r; }          /* and r, r, #~7 */
+#else
+/* "mov rt, x18": x18 holds the slot's address (tl_vx18_slot), so the stub reads [x18] with no offset and no masking. */
+static inline uint32_t e_mrs_tsd(unsigned rt)        { return 0xAA1203E0u | rt; }
+static inline uint32_t e_and_tsd(unsigned r)         { (void)r; return 0xD503201Fu; }                /* nop */
+#endif
 #endif
 
 static inline uint32_t e_stur(unsigned rt, int imm)  { return 0xF8000000u | (((uint32_t)imm & 0x1FFu) << 12) | (31u << 5) | rt; }

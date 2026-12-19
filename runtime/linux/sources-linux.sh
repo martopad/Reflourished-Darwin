@@ -9,7 +9,7 @@
 # husk-tl-linux-standins.c below; the aot calls the driver makes unconditionally (husk-tl-pvz2.c)
 # get theirs in husk-tl-aot-linux.c, the way Windows resolves them through
 # runtime/win/husk-tl-aot-win.c.
-LINUX_CORE="$H/tl-linux-compat.c $H/husk-tl-linux-standins.c $H/husk-tl-aot-linux.c $N/husk-tl-ld.c $N/husk-tl-a64.c $N/husk-tl-xmem.c $N/husk-tl-jni.c $N/husk-tl-va.c $N/husk-tl-dexindex.c $N/husk-tl-dvm.c $N/husk-tl-dvm-natives.c $N/husk-tl-dvm-annotations.c $N/husk-tl-dvm-proxy.c $N/husk-tl-jni-hle.c $N/husk-tl-dvm-android.c $N/husk-tl-jni-gms.c $N/husk-tl-jni-input.c $N/husk-tl-jni-loop.c $N/husk-tl-jni-tls.c $N/husk-tl-dvm-gles10.c $N/husk-tl-dvm-gles10ext.c $N/husk-tl-dvm-gles11.c $N/husk-tl-dvm-gles11ext.c $N/husk-tl-dvm-gles20.c $N/husk-tl-dvm-gles30.c $N/husk-tl-dvm-gles31.c $N/husk-tl-dvm-gles32.c
+LINUX_CORE="$H/tl-linux-compat.c $H/husk-tl-linux-standins.c $H/husk-tl-aot-linux.c $H/husk-tl-x64.c $N/husk-tl-ld.c $N/husk-tl-a64.c $N/husk-tl-xmem.c $N/husk-tl-jni.c $N/husk-tl-va.c $N/husk-tl-dexindex.c $N/husk-tl-dvm.c $N/husk-tl-dvm-natives.c $N/husk-tl-dvm-annotations.c $N/husk-tl-dvm-proxy.c $N/husk-tl-jni-hle.c $N/husk-tl-dvm-android.c $N/husk-tl-jni-gms.c $N/husk-tl-jni-input.c $N/husk-tl-jni-loop.c $N/husk-tl-jni-tls.c $N/husk-tl-dvm-gles10.c $N/husk-tl-dvm-gles10ext.c $N/husk-tl-dvm-gles11.c $N/husk-tl-dvm-gles11ext.c $N/husk-tl-dvm-gles20.c $N/husk-tl-dvm-gles30.c $N/husk-tl-dvm-gles31.c $N/husk-tl-dvm-gles32.c
   $N/husk-tl-bionic.c $N/husk-tl-bionic-cxx.c $N/husk-tl-bionic-io.c $N/husk-tl-bionic-ldbl.c $N/husk-tl-bionic-ndk.c $N/husk-tl-bionic-net.c $N/husk-tl-bionic-pthread.c $N/husk-tl-bionic-str.c $N/husk-tl-bionic-sys.c
   $N/husk-tl-gamepad.c $N/husk-tl-egl.c
   $T/husk-tl-elf.c $T/husk-tl-zip.c $H/../tools/pvz2-standins.c"

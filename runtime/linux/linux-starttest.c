@@ -1,14 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * The Linux start-up test (Phase 1 of the port): load the game's libraries from an extracted
- * lib/arm64-v8a directory, run their constructors, in the order the driver uses -- the Linux
- * counterpart of runtime/win/win-starttest.c. No window, no GL, and no guest code runs: the
- * constructors go through the translation layer's guest-call seam, which until Phase 2's
- * recompiler lands answers "no translation here" (husk-tl-linux-standins.c). The deepest point
- * this reaches is mapping, relocation and the loader's bookkeeping; tl_pvz2_started() needs the
- * game actually executing arm64 code.
+ * The game's start-up on Linux x86-64, without a window: the four libraries loaded from an
+ * extracted lib/arm64-v8a directory, translated by ScarletNX's recompiler into one module (kept in
+ * a cache folder), then their constructors and JNI_OnLoad run as translated code. The Linux
+ * counterpart of runtime/win/x64/x64-starttest.c -- and the Phase 2 gate of the port: the JNI_OnLoad
+ * line below is the moment arm64 game code first runs under translation.
  *
- * Usage: rfl-linux-starttest <lib dir> [data dir]
+ * Usage: rfl-linux-starttest <lib dir> [data dir] [cache dir]
  * The lib dir holds the four .so files extracted from the APK's lib/arm64-v8a; each is loaded by
  * full path, which makes the loader register the directory as the app's own search folder, so
  * the libraries' DT_NEEDED dependencies resolve there by soname.
@@ -19,9 +17,10 @@
 #include <string.h>
 #include <time.h>
 
+#include "husk-tl-jni.h"
 #include "husk-tl-ld.h"
 #include "husk-tl-xmem.h"
-#include "husk-tl-jni.h"
+#include "husk-tl-x64.h"
 
 void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
@@ -43,32 +42,52 @@ static tl_lib *load(const char *dir, const char *name)
     return L;
 }
 
+static int onload(tl_lib *L)
+{
+    void *fn = tl_ld_sym(L, "JNI_OnLoad");
+    if (!fn) return -1;
+    int v = (int)tl_guest_call((uint64_t)(uintptr_t)fn, "ill", (uint64_t)(uintptr_t)tl_jni_vm(), 0);
+    tl_log_line("start: %s JNI_OnLoad -> %#x", tl_ld_lib_name(L), v);
+    return v;
+}
+
+static bool init(tl_lib *L, const char *what)
+{
+    uint64_t t0 = now_ms();
+    bool ok = tl_ld_init(L);
+    tl_log_line("start: %s constructors %s (%llu ms)", what, ok ? "ran" : "FAILED", (unsigned long long)(now_ms() - t0));
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: %s <lib dir> [data dir]\n", argv[0]); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: %s <lib dir> [data dir] [cache dir]\n", argv[0]); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);
     tl_set_data_dir(argc > 2 ? argv[2] : "out/linux/rfl-data");
-    char err[200] = "";
+    const char *cache = argc > 3 ? argv[3] : "out/linux/x64-cache";
+    char err[300] = "";
     if (!tl_xmem_open((size_t)1536 << 20, err, sizeof(err))) { tl_log_line("start: no executable memory: %s", err); return 1; }
+    tl_log_line("start: region at %p", tl_xmem_base());
+    /* The stub page goes into the region, before the libraries are loaded: the code range that
+     * covers it is part of the translation (husk-tl-x64.c, add_lib). */
+    if (!tl_x64_open(err, sizeof(err))) { tl_log_line("start: %s", err); return 1; }
     tl_jni_init();
     /* The driver's order: the C++ runtime and Nimble first, then the game, then the mod's lib. */
-    tl_lib *cxx = load(argv[1], "libc++_shared.so"), *nimble = load(argv[1], "libNimble.so"), *game = load(argv[1], "libPVZ2.so");
+    tl_lib *cxx = load(argv[1], "libc++_shared.so"), *nimble = load(argv[1], "libNimble.so"),
+           *game = load(argv[1], "libPVZ2.so"), *rfl = load(argv[1], "libRFLib.so");
     if (!cxx || !nimble || !game) return 1;
     tl_log_line("start: %zu unresolved imports after loading", tl_ld_unresolved_count());
-    /* Each init runs the library's constructors; on Linux they go through tl_guest_call, which
-     * Phase 2's recompiler makes real -- the stand-in logs the first call and returns 0, so a
-     * "ran" line here means the loader walked the constructor lists, not that guest code ran. */
-    if (!tl_ld_init(cxx)) { tl_log_line("start: libc++ constructors failed"); return 1; }
-    tl_log_line("start: libc++_shared constructors walked (no guest code executed -- Phase 1)");
-    if (!tl_ld_init(nimble)) { tl_log_line("start: libNimble constructors failed"); return 1; }
-    tl_log_line("start: libNimble constructors walked");
-    if (!tl_ld_init(game)) { tl_log_line("start: libPVZ2 constructors failed"); return 1; }
-    tl_log_line("start: libPVZ2 constructors walked");
-    /* JNI_OnLoad would be a guest call, so it waits for translation like everything else does. */
-    tl_log_line("start: JNI_OnLoad not called (guest call -- Phase 2 boundary)");
-    tl_lib *rfl = load(argv[1], "libRFLib.so");
-    if (rfl && tl_ld_init(rfl)) tl_log_line("start: libRFLib constructors walked");
-    tl_log_line("start: done, %zu unresolved imports (the deepest point Phase 1 reaches; tl_pvz2_started() needs execution -- Phase 2)",
-                tl_ld_unresolved_count());
+    /* One module for all four, cached under the data dir: the next start with the same libraries
+     * loads it instead of translating again. */
+    if (!tl_x64_translate(cache, err, sizeof(err))) { tl_log_line("start: translation failed: %s", err); return 1; }
+    if (!init(cxx, "libc++_shared")) return 1;
+    if (!init(nimble, "libNimble")) return 1;
+    if (!init(game, "libPVZ2")) return 1;
+    /* The gate: these calls run translated arm64 code. JNI_OnLoad answering a version is the
+     * moment the port's guest executes. */
+    onload(nimble);
+    if (onload(game) < 0) tl_log_line("start: libPVZ2 has no JNI_OnLoad");
+    if (rfl) init(rfl, "libRFLib");
+    tl_log_line("start: done, %zu unresolved imports", tl_ld_unresolved_count());
     return 0;
 }

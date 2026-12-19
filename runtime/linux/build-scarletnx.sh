@@ -1,7 +1,7 @@
 #!/bin/sh
-# Fetch ScarletNX at the pinned commit, apply the repository's scarletnx.patch (the one
-# runtime/win/x64/scarletnx/scarletnx.patch carries: the profiler hooks, the sampler's queries
-# and the Windows-only MXCSR guard, which leaves Linux's per-entry handling in place) and build
+# Fetch ScarletNX at the pinned commit, apply the repository's scarletnx.patch (runtime/linux/scarletnx.patch: the
+# Windows patch minus its two Windows-only hunks -- the cache-key change and the MXCSR guard -- so the per-entry
+# STMXCSR stays, which SysV's caller-saved MXCSR needs) and build
 # its recompiler library natively on Linux:
 #
 #   runtime/linux/build-scarletnx.sh <folder>
@@ -17,7 +17,7 @@ REPO="$(cd "$H/../.." && pwd)"
 DIR="${1:?usage: build-scarletnx.sh <folder>}"
 PIN=c2057750a376efca3f983cdadb2c5ad6b060ab1f
 URL=https://github.com/scarletnx/ScarletNX.git
-PATCH="$REPO/runtime/win/x64/scarletnx/scarletnx.patch"
+PATCH="$REPO/runtime/linux/scarletnx.patch"
 
 if [ ! -d "$DIR/.git" ] || [ "$(git -C "$DIR" rev-parse HEAD 2>/dev/null)" != "$PIN" ]; then
     rm -rf "$DIR"

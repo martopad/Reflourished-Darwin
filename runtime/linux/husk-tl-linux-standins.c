@@ -40,61 +40,9 @@ void tl_codewrite_note_protect(void *addr, size_t len, int prot) { (void)addr; (
 
 /* ---------------------------------------------------------------- translation
  *
- * The guest's translation is ScarletNX's recompiler (Phase 2); the Windows build owns the
- * same seam in runtime/win/x64/husk-tl-x64.c, whose stubs the loader hands to the guest's
- * imports. Until translation lands, every entry that would cross from host to guest answers
- * "not here": tl_x64_import passes the host address through -- what the loader's own
- * non-x86-64 path does -- so the loader's bookkeeping is unchanged; nothing calls any of
- * these addresses until translation exists. The guest-call entries log once, so a log that
- * reaches them says which call Phase 2 must make real. */
-typedef void (*tl_x64_raw)(void *, void *);
-uint64_t tl_x64_export(const char *name, void *fn, const char *sig) { (void)name; (void)fn; (void)sig; return 0; }
-/* The unresolved-import stub's address: the real stub page does not exist yet, but the loader
- * only needs a nonzero address to record -- nothing calls it until translation lands. */
-uint64_t tl_x64_export_raw(const char *name, tl_x64_raw fn, void *user)
-{
-    (void)name; (void)fn; (void)user;
-    static uint64_t next = 0x1000;
-    return next += 8;
-}
-void *tl_x64_import(const char *name, void *host) { (void)name; return host; }
-void *tl_x64_host_fn(uint64_t pc, const char *sig) { (void)pc; (void)sig; return NULL; }
-bool tl_x64_translate(const char *cache_dir, char *err, size_t errlen)
-{
-    (void)cache_dir;
-    if (err && errlen) snprintf(err, errlen, "guest translation arrives in Phase 2");
-    return false;
-}
-void tl_x64_set_tpidr(uint64_t tp) { (void)tp; }
-void tl_x64_mark(void *buf) { (void)buf; }
-void tl_x64_recover(const void *buf) { (void)buf; }
-
-void tl_log_line(const char *fmt, ...);
-static void guest_call_untranslated(uint64_t pc)
-{
-    static bool logged;
-    if (!logged) { logged = true; tl_log_line("standin: guest call to %llx without translation (Phase 2): returning 0", (unsigned long long)pc); }
-}
-uint64_t tl_guest_callv(uint64_t pc, const char *sig, const uint64_t *args)
-{
-    (void)sig; (void)args;
-    guest_call_untranslated(pc);
-    return 0;
-}
-uint64_t tl_guest_call_regs(uint64_t pc, const uint64_t *gp, const uint64_t *fp, const uint64_t *stk, size_t nstk, uint64_t *fpret)
-{
-    (void)gp; (void)fp; (void)stk; (void)nstk;
-    if (fpret) *fpret = 0;
-    guest_call_untranslated(pc);
-    return 0;
-}
-uint64_t tl_guest_call_regs8(uint64_t pc, const uint64_t *gp, const uint64_t *fp, const uint64_t *stk, size_t nstk, uint64_t x8, uint64_t *fpret)
-{
-    (void)gp; (void)fp; (void)stk; (void)nstk; (void)x8;
-    if (fpret) *fpret = 0;
-    guest_call_untranslated(pc);
-    return 0;
-}
+ * The guest's translation is ScarletNX's recompiler, reached through runtime/linux/husk-tl-x64.c
+ * (the Linux port of the Windows build's runtime/win/x64/husk-tl-x64.c): its tl_x64_* and
+ * tl_guest_call* entries replaced the Phase 1 stand-ins that answered "not here". */
 
 /* ------------------------------------------------------------- host services
  *

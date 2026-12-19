@@ -28,7 +28,8 @@ INT = {
     'char': 'c', 'signed char': 'c', 'unsigned char': 'C', '_Bool': 'C', 'bool': 'C',
     'short': 's', 'short int': 's', 'unsigned short': 'S', 'unsigned short int': 'S',
     'int': 'i', 'signed int': 'i', 'unsigned int': 'I', 'unsigned': 'I',
-    'long': 'i', 'unsigned long': 'I',                 # Windows: 32 bits (the guest's long is int64_t in our code)
+    'long': 'i', 'unsigned long': 'I',                 # Windows: 32 bits (the guest's long is int64_t in our code);
+                                                       # --lp64 below remaps both for the Linux build, where long is 64
     'long long': 'l', 'long long int': 'l', 'unsigned long long': 'l', 'unsigned long long int': 'l',
     '__int128': '!', 'unsigned __int128': '!',
     'float': 'f', 'double': 'd', 'long double': '!',   # mingw's long double is x87: never used across the boundary
@@ -200,6 +201,12 @@ def main():
     rest = sys.argv[3:]
     sep = rest.index('--')
     flags, specs = rest[:sep], rest[sep + 1:]
+    # --lp64: the Linux build's host is LP64, where `long` is 64 bits wide like the guest's; without it the table's
+    # long arguments would be narrowed to 32 bits the Windows way.
+    if '--lp64' in flags:
+        flags = [f for f in flags if f != '--lp64']
+        INT['long'] = 'l'
+        INT['unsigned long'] = 'l'
     sigs, problems, va_names = {}, [], set()
     for spec in specs:
         src, arrays = spec.split(':')
