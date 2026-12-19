@@ -16,6 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <execinfo.h>
 
 #include "husk-tl-jni.h"
 #include "husk-tl-ld.h"
@@ -24,6 +27,19 @@
 
 void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
+
+/* Where a faulting instruction was and what the host stack looks like: the harness's only
+ * diagnostic, since a core dump needs root to read. The top frames name the glue or the JIT. */
+static void crash_handler(int sig, siginfo_t *si, void *uc)
+{
+    ucontext_t *u = uc;
+    void *bt[24];
+    int n = backtrace(bt, 24);
+    tl_log_line("CRASH: signal %d (%s), rip %p, fault address %p",
+                sig, strsignal(sig), (void *)(uintptr_t)u->uc_mcontext.gregs[REG_RIP], si->si_addr);
+    backtrace_symbols_fd(bt, n < 0 ? 0 : n, 2);
+    _exit(128 + sig);
+}
 
 static uint64_t now_ms(void)
 {
@@ -63,6 +79,11 @@ int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s <lib dir> [data dir] [cache dir]\n", argv[0]); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);
+    struct sigaction sa = {0};
+    sa.sa_sigaction = crash_handler;
+    sa.sa_flags = SA_SIGINFO;
+    static const int faults[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+    for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) sigaction(faults[i], &sa, NULL);
     tl_set_data_dir(argc > 2 ? argv[2] : "out/linux/rfl-data");
     const char *cache = argc > 3 ? argv[3] : "out/linux/x64-cache";
     char err[300] = "";
