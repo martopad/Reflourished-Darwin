@@ -12,7 +12,8 @@
  * Windows files need those because AudioQueue and waveOut only hand back finished buffers).
  * The stream is opened at the guest's own rate and channel count -- no upsampling: PipeWire
  * resamples to the sink's rate, so the 24 kHz hack husk-tl-audio.c carries for AudioQueue (which
- * only opens at 44.1/48 kHz) has nothing to fix here.
+ * only opens at 44.1/48 kHz) has nothing to fix here -- and with half a second of explicit
+ * server-side headroom (pulse_open), so producer jitter drains the buffer nowhere near empty.
  *
  * libpulse-simple.so.0 is dlopen'd at install time, never linked: the bookworm compat container
  * that builds the release artifacts has no libpulse-dev, and the flatpak runtime
@@ -79,7 +80,25 @@ static void pace_silence(int frames, int rate)
 static bool pulse_open(int rate, int channels)
 {
     const tl_pa_sample_spec ss = { TL_PA_SAMPLE_S16LE, (uint32_t)rate, (uint8_t)channels };
-    const tl_pa_buffer_attr attr = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    /*
+     * Half a second of server-side headroom, asked for explicitly. UINT32_MAX means
+     * "unlimited" to real PulseAudio, but every server maps it to its own idea of a cap:
+     * this box's pipewire-pulse lets the writer run ahead and settles near 1.9 s of
+     * buffer, and the Deck's runtime is free to clamp it somewhere smaller -- where a
+     * producer hiccup (the translated game sharing its cores with Mesa and gamescope)
+     * drains the buffer and the next refill lands mid-waveform: the pop the Deck heard.
+     * Explicit attributes are the one thing both servers honour as written: the write
+     * still parks while the buffer is at tlength (the pacing is unchanged), and the
+     * half second of headroom absorbs producer jitter up to half a second.
+     */
+    const uint32_t tlength = (uint32_t)rate * (uint32_t)channels;   /* 0.5 s: rate/2 frames * ch * 2 bytes */
+    const tl_pa_buffer_attr attr = {
+        tlength,                                        /* maxlength: never past the headroom */
+        tlength,                                        /* tlength: the write parks while the buffer is at it */
+        tlength / 2,                                    /* prebuf: a quarter second in, playback starts */
+        (uint32_t)(rate / 100) * (uint32_t)channels * 2u,   /* minreq: 10 ms, the write's wake granularity */
+        0                                               /* fragsize: playback does not fragment */
+    };
     int err = 0;
     P.s = P.pa_new(NULL, "PvZ2 Reflourished", TL_PA_STREAM_PLAYBACK, NULL, "PvZ2", &ss, NULL, &attr, &err);
     if (!P.s) {
