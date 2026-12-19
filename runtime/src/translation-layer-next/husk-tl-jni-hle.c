@@ -1090,6 +1090,10 @@ static const tl_jhle k_hle[] = {
 
     M("java/util/HashSet", "iterator", "()Ljava/util/Iterator;", Set_iterator), M("java/util/Set", "iterator", "()Ljava/util/Iterator;", Set_iterator),
     M("java/util/HashSet", "size", "()I", Coll_size), M("java/util/Set", "size", "()I", Coll_size),
+    /* Map.entrySet(): the guest walks a map's entries at startup (Nimble's config); an empty
+     * Set is enough -- the loop simply ends. Without it GetMethodID answers "not implemented"
+     * and the null Set the guest gets back throws NPEs every frame. */
+    M("java/util/Map", "entrySet", "()Ljava/util/Set;", Map_entrySet), M("java/util/HashMap", "entrySet", "()Ljava/util/Set;", Map_entrySet),
     M("android/content/SharedPreferences", "getAll", "()Ljava/util/Map;", SP_getAll),
     M("android/content/Intent", "getExtras", "()Landroid/os/Bundle;", Intent_getExtras),
     M("android/content/Context", "getObbDir", "()Ljava/io/File;", Context_getObbDir), M("android/content/Context", "getObbDirs", "()[Ljava/io/File;", Context_getObbDirs),
