@@ -23,10 +23,12 @@
 #include "husk-tl-audio.h"
 
 #include <dlfcn.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -49,6 +51,7 @@ typedef tl_pa_simple *(*tl_pa_simple_new_fn)(const char *server, const char *nam
     const tl_pa_buffer_attr *attr, int *error);
 typedef int (*tl_pa_simple_write_fn)(tl_pa_simple *s, const void *data, size_t bytes, int *error);
 typedef int (*tl_pa_simple_drain_fn)(tl_pa_simple *s, int *error);
+typedef int (*tl_pa_simple_get_latency_fn)(tl_pa_simple *s, uint64_t *usec, int *error);
 typedef void (*tl_pa_simple_free_fn)(tl_pa_simple *s);
 typedef const char *(*tl_pa_strerror_fn)(int error);
 
@@ -57,6 +60,7 @@ static struct {
     tl_pa_simple_new_fn pa_new;
     tl_pa_simple_write_fn pa_write;
     tl_pa_simple_drain_fn pa_drain;     /* resolved per contract; the blocking write is the pacing, nothing here drains */
+    tl_pa_simple_get_latency_fn pa_latency;  /* stats only (TL_AUDIO_STATS): the server-side queue depth */
     tl_pa_simple_free_fn pa_free;
     tl_pa_strerror_fn pa_strerror;
     tl_pa_simple *s;
@@ -87,10 +91,99 @@ static bool pulse_open(int rate, int channels)
     return true;
 }
 
+/*
+ * TL_AUDIO_STATS=1 (the same knob husk-tl-audio.c's muted_write honours): the writer-topology
+ * diagnostic, for the run where the output pops and the question is WHO writes and how. The
+ * guest has several producers that can be live at once (the OpenSL pump, the FMOD thread, the
+ * AAudio pump, the SoundPool mixer -- each names its thread), and a second one writing into this
+ * single stream interleaves two independent sample streams and garbles the output; the per-second
+ * line says how many distinct pthread ids reach the hook, and the first writes are dumped one per
+ * line so the burst pattern is visible. Release logs stay clean: nothing here runs unless
+ * TL_AUDIO_STATS is set.
+ */
+#define TL_MAX_WRITERS 8
+#define TL_STAT_DUMP 20
+
+typedef struct { unsigned long tid; char name[24]; long writes; } tl_writer;
+
+static struct {
+    int on;                           /* -1 unresolved; 0/1 from TL_AUDIO_STATS */
+    int n;
+    tl_writer w[TL_MAX_WRITERS];
+    long total;
+    int lo, hi;                       /* frames-per-write range, every writer */
+    int last_rate;                    /* a format change mid-run is worth a line of its own */
+    long long tlast;                  /* CLOCK_MONOTONIC ns of the last summary line, -1 before the first */
+    int dumped;
+    bool no_latency;                  /* the symbol is missing from the library: report once */
+} ST = { .on = -1, .lo = INT_MAX, .hi = 0, .last_rate = -1, .tlast = -1 };
+
+/* Called with P.mu held, on every hook call, before anything can bail out: a write that is
+ * paced as silence is still a write the topology needs to count. */
+static void pulse_stats(int frames, int channels, int rate)
+{
+    if (ST.on < 0) ST.on = getenv("TL_AUDIO_STATS") != NULL;
+    if (!ST.on) return;
+    ST.total++;
+    if (frames < ST.lo) ST.lo = frames;
+    if (frames > ST.hi) ST.hi = frames;
+    if (ST.last_rate >= 0 && rate != ST.last_rate)
+        tl_log_line("audio stats: the rate changed %d -> %d Hz", ST.last_rate, rate);
+    ST.last_rate = rate;
+    if (ST.dumped < TL_STAT_DUMP) {
+        char name[24] = "?";
+        pthread_getname_np(pthread_self(), name, sizeof(name));
+        tl_log_line("audio stats: write #%d by '%s' (0x%lx): %d frames, %d Hz, %d ch",
+                    ST.dumped + 1, name, (unsigned long)pthread_self(), frames, rate, channels);
+        ST.dumped++;
+    }
+    unsigned long tid = (unsigned long)pthread_self();
+    int slot = -1;
+    for (int i = 0; i < ST.n; i++) if (ST.w[i].tid == tid) { slot = i; break; }
+    if (slot < 0 && ST.n < TL_MAX_WRITERS) {
+        slot = ST.n++;
+        char name[24] = "?";
+        pthread_getname_np(pthread_self(), name, sizeof(name));
+        snprintf(ST.w[slot].name, sizeof(ST.w[slot].name), "%s", name);
+        ST.w[slot].tid = tid;
+    }
+    if (slot >= 0) ST.w[slot].writes++;          /* past TL_MAX_WRITERS writers: fold into the last slot */
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long long ns = (long long)now.tv_sec * 1000000000LL + now.tv_nsec;
+    if (ST.tlast < 0) { ST.tlast = ns; return; }
+    if (ns - ST.tlast < 1000000000LL) return;
+    ST.tlast = ns;
+    char who[256] = "";
+    size_t used = 0;
+    for (int i = 0; i < ST.n && used + 1 < sizeof(who); i++)
+        used += (size_t)snprintf(who + used, sizeof(who) - used, "%s'%s'x%ld", i ? " " : "", ST.w[i].name, ST.w[i].writes);
+    uint64_t usec = 0;
+    bool have_lat = false;
+    if (P.s && P.pa_latency) {
+        int e = 0;
+        int r = P.pa_latency(P.s, &usec, &e);
+        /* PulseAudio's contract is 0 on success with the latency in *usec; this box's
+         * pipewire-pulse answers with the latency as the return value and leaves *usec
+         * at 0, so a positive return IS the observable here. */
+        usec = r > 0 ? (uint64_t)r : usec;
+        have_lat = usec > 0;
+    } else if (!P.pa_latency && !ST.no_latency) {
+        ST.no_latency = true;
+        tl_log_line("audio stats: libpulse-simple has no pa_simple_get_latency; the latency stays unobservable");
+    }
+    char lat[24];
+    if (have_lat) snprintf(lat, sizeof(lat), "%llu usec", (unsigned long long)usec);
+    else snprintf(lat, sizeof(lat), "n/a");
+    tl_log_line("audio stats: %ld writes, %d thread(s) %s, frames %d..%d, %d Hz, latency %s",
+                ST.total, ST.n, who, ST.lo == INT_MAX ? 0 : ST.lo, ST.hi, rate, lat);
+}
+
 static void pulse_write(const int16_t *samples, int frames, int channels, int rate)
 {
     if (frames <= 0 || channels <= 0 || rate <= 0) return;
     pthread_mutex_lock(&P.mu);
+    pulse_stats(frames, channels, rate);
     if (P.failed) { pthread_mutex_unlock(&P.mu); pace_silence(frames, rate); return; }
     if (!P.s) {
         if (!pulse_open(rate, channels)) {
@@ -133,6 +226,7 @@ void tl_audio_install(void)
     P.pa_new = (tl_pa_simple_new_fn)dlsym(h, "pa_simple_new");
     P.pa_write = (tl_pa_simple_write_fn)dlsym(h, "pa_simple_write");
     P.pa_drain = (tl_pa_simple_drain_fn)dlsym(h, "pa_simple_drain");
+    P.pa_latency = (tl_pa_simple_get_latency_fn)dlsym(h, "pa_simple_get_latency");
     P.pa_free = (tl_pa_simple_free_fn)dlsym(h, "pa_simple_free");
     P.pa_strerror = (tl_pa_strerror_fn)dlsym(h, "pa_strerror");
     if (!P.pa_new || !P.pa_write || !P.pa_free) {
