@@ -22,11 +22,12 @@ cp "$ROOT/docs/banner/icon.png" "$SRC/icon.png"
 
 # The scratch build tree goes to tmp, not next to the bundle: flatpak-builder's bwrap
 # refused the bind-mounted /home path on the container build (the repo and the bundle
-# below stay under out/).
-BUILD="$(mktemp -d "${TMPDIR:-/tmp}/flatpak-build-XXXXXX")"
-# The repo is intermediate and the export sandbox binds it too, so it lives on tmp with
-# the build dir; the bundle below is the artifact and stays under out/.
-REPO="$(mktemp -d "${TMPDIR:-/tmp}/flatpak-repo-XXXXXX")"
+# below stay under out/). RFL_FP_BUILD/RFL_FP_REPO override both with durable dirs:
+# scripts/release-flatpak-remote.sh needs the exported repo to outlive this run so it
+# can sign and push it — the remote release is the same build, exported on purpose.
+BUILD="${RFL_FP_BUILD:-$(mktemp -d "${TMPDIR:-/tmp}/flatpak-build-XXXXXX")}"
+REPO="${RFL_FP_REPO:-$(mktemp -d "${TMPDIR:-/tmp}/flatpak-repo-XXXXXX")}"
+mkdir -p "$BUILD" "$REPO"
 # --disable-rofiles-fuse: the read-only overlay flatpak-builder likes to use is bindfs,
 # which needs /dev/fuse; the container build has none.
 # Run from tmp: flatpak-builder keeps its state dir in the CWD and insists it shares a
