@@ -1497,7 +1497,7 @@ static uint64_t bind_symbol(tl_lib *L, uint32_t symidx, bool *failed)
 static bool reloc_one(tl_lib *L, uint64_t r_offset, uint32_t type, uint32_t symidx, int64_t addend)
 {
     uint64_t off = r_offset - L->base_vaddr;
-    if (off + 8 > L->npages * PAGE) return false;
+    if (off + 8 > L->npages * PAGE) { tl_log_line("ld: %s: reloc type %u sym %u off %#llx out of image", L->name, type, symidx, (unsigned long long)r_offset); return false; }
     uint64_t *place = (uint64_t *)(L->rw + off);
     bool failed = false;
     switch (type) {
@@ -1509,7 +1509,7 @@ static bool reloc_one(tl_lib *L, uint64_t r_offset, uint32_t type, uint32_t symi
     case R_ABS64: case R_GLOB_DAT: case R_JUMP_SLOT: {
         if (symidx == 0) { *place = image_addr(L, (uint64_t)addend); return true; }
         uint64_t v = bind_symbol(L, symidx, &failed);
-        if (failed) return false;
+        if (failed) { tl_log_line("ld: %s: cannot bind reloc type %u sym %u (%s)", L->name, type, symidx, sym_name(L, sym_at(L, symidx))); return false; }
         if (v == 1 && L->symcache) v = 0;
         *place = v + (type == R_ABS64 ? (uint64_t)addend : 0);
         return true;

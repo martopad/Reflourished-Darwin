@@ -186,8 +186,12 @@ static void *b_null_lookup(const void *a, const void *b) { (void)a; (void)b; ret
 static int b_getpwnam_r(const char *name, void *pwd, char *buf, size_t n, void **result) { (void)name; (void)pwd; (void)buf; (void)n; if (result) *result = NULL; return 0; }
 
 /* Groups: an app has none to look up; extended attributes: not supported on Android's app storage; splice: not here;
- * capabilities: an app holds none and cannot gain any. */
+ * capabilities: an app holds none and cannot gain any. The non-_r forms the game imports (getgrgid, getpwnam and
+ * friends) answer the same "not found" as their _r forms; Windows carries its own in husk-tl-bionic-win.c. */
 static int b_getgr_r(const void *key, void *grp, char *buf, size_t n, void **result) { (void)key; (void)grp; (void)buf; (void)n; if (result) *result = NULL; return 0; }
+static void *b_getgrgid(uint32_t gid) { (void)gid; return NULL; }
+static void *b_getgrnam(const char *name) { (void)name; return NULL; }
+static void *b_getpwnam(const char *name) { (void)name; return NULL; }
 static long b_enotsup(void) { tl_set_guest_errno(95); return -1; }
 static long b_splice(void) { tl_set_guest_errno(38); return -1; }
 typedef struct { uint32_t version; int pid; } guest_cap_header;
@@ -225,6 +229,7 @@ const tl_bionic_entry tl_tab_ldbl[] = {
     TL_WRAP("posix_fadvise", b_posix_ok), TL_WRAP("posix_fallocate", b_posix_fallocate), TL_WRAP("posix_fallocate64", b_posix_fallocate),
     TL_WRAP("clock_settime", b_eperm), TL_WRAP("settimeofday", b_eperm), TL_WRAP("adjtime", b_eperm),
     TL_WRAP("getgrgid_r", b_getgr_r), TL_WRAP("getgrnam_r", b_getgr_r),
+    TL_WRAP("getgrgid", b_getgrgid), TL_WRAP("getgrnam", b_getgrnam),
     TL_WRAP("getxattr", b_enotsup), TL_WRAP("setxattr", b_enotsup), TL_WRAP("listxattr", b_enotsup), TL_WRAP("removexattr", b_enotsup),
     TL_WRAP("lgetxattr", b_enotsup), TL_WRAP("lsetxattr", b_enotsup), TL_WRAP("fgetxattr", b_enotsup), TL_WRAP("fsetxattr", b_enotsup),
     TL_WRAP("splice", b_splice), TL_WRAP("capget", b_capget), TL_WRAP("capset", b_eperm),
