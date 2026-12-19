@@ -28,6 +28,11 @@ cp "$ROOT/docs/banner/icon.png" "$SRC/icon.png"
 BUILD="${RFL_FP_BUILD:-$(mktemp -d "${TMPDIR:-/tmp}/flatpak-build-XXXXXX")}"
 REPO="${RFL_FP_REPO:-$(mktemp -d "${TMPDIR:-/tmp}/flatpak-repo-XXXXXX")}"
 mkdir -p "$BUILD" "$REPO"
+# RFL_FP_GPG_SIGN signs the exported commit: flatpak's gpg-verify refuses unsigned
+# commits, so a signed remote needs the commit signed here and the summary signed
+# after (release-flatpak-remote.sh does both; the bundle-only path leaves it empty).
+SIGN_ARGS=()
+[ -n "${RFL_FP_GPG_SIGN:-}" ] && SIGN_ARGS=(--gpg-sign="$RFL_FP_GPG_SIGN")
 # --disable-rofiles-fuse: the read-only overlay flatpak-builder likes to use is bindfs,
 # which needs /dev/fuse; the container build has none.
 # Run from the build dir's parent: flatpak-builder keeps its state dir in the CWD and
@@ -35,7 +40,7 @@ mkdir -p "$BUILD" "$REPO"
 # before) and for a durable RFL_FP_BUILD under out/. On the pvz2-build container, run
 # the script itself with HOME on tmp (HOME=/tmp/fphome): bwrap inside flatpak-builder
 # refuses every source under the bind-mounted /home, the flatpak cache among them.
-( cd "$(dirname "$BUILD")" && flatpak-builder --repo="$REPO" --force-clean --disable-rofiles-fuse "$BUILD" \
+( cd "$(dirname "$BUILD")" && flatpak-builder "${SIGN_ARGS[@]}" --repo="$REPO" --force-clean --disable-rofiles-fuse "$BUILD" \
     "$ROOT/flatpak/io.github.martopad.reflourished-darwin.yml" )
 # The bundle's name must be the manifest's app-id: a bundle names the app it carries,
 # and `flatpak install` refuses a mismatch. The martopad namespace is this fork's own

@@ -28,9 +28,11 @@ KEY="${RFL_FP_REMOTE_KEY:-$(gpg --list-keys --with-colons "Reflourished Linux Fl
 gpg --list-secret-keys "$KEY" >/dev/null 2>&1 \
     || { echo "release-flatpak-remote: $KEY has no private half in this keyring" >&2; exit 2; }
 
-# 1. The build, exported durably: package-flatpak.sh's RFL_FP_BUILD/RFL_FP_REPO keep
-#    the build tree and the exported repo past the run (and re-cut the bundle too).
-RFL_OUT="$OUT" RFL_FP_BUILD="$WORK/build" RFL_FP_REPO="$WORK/repo" \
+# 1. The build, exported durably and commit-signed: package-flatpak.sh's RFL_FP_BUILD/
+#    RFL_FP_REPO keep the build tree and the exported repo past the run (and re-cut the
+#    bundle too). RFL_FP_GPG_SIGN signs the commit — flatpak's gpg-verify refuses
+#    unsigned commits, so the commit and the summary must both carry the signature.
+RFL_OUT="$OUT" RFL_FP_BUILD="$WORK/build" RFL_FP_REPO="$WORK/repo" RFL_FP_GPG_SIGN="$KEY" \
     "$ROOT/scripts/package-flatpak.sh" "$OUT"
 
 # 2. Sign the summary. Static deltas on: the remote serves plain HTTP, and deltas are
@@ -60,8 +62,8 @@ KEY_ARMORED="$(gpg --armor --export "$KEY" | sed ':a;N;$!ba;s/\n/\\n/g')"
 # 5. Commit and push. Never force: this repo's history is the audit trail of what
 #    the remote served, and Pages serves whatever main says the moment it lands.
 REFS="$(ostree --repo="$WORK/repo" refs)"
-REF_NAME="$(printf '%s\n' "$REFS" | awk '/refs\/heads\/app\//{print $2; exit}')"
-REF_COMMIT="$(printf '%s\n' "$REFS" | awk '/refs\/heads\/app\//{print $1; exit}')"
+REF_NAME="$(printf '%s\n' "$REFS" | awk '/^app\//{print $1; exit}')"
+REF_COMMIT="$(ostree --repo="$WORK/repo" rev-parse "$REF_NAME")"
 [ -n "$REF_NAME" ] || { echo "release-flatpak-remote: FAIL no app ref in $WORK/repo" >&2; exit 1; }
 cd "$CHECKOUT"
 git add -A
