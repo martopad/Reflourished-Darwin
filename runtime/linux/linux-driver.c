@@ -15,12 +15,30 @@
 #include <string.h>
 #include <time.h>
 #include <dirent.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <execinfo.h>
 #include <sys/stat.h>
 
 #include "husk-tl-pvz2.h"
 
 void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
+void tl_x64_crash_note(void) __attribute__((weak));   /* the glue's guest-call context, if linked in */
+
+/* Where a faulting instruction was, the host stack, and the guest's registers and call stack:
+ * the driver's only diagnostic, since a core dump needs root to read. */
+static void crash_handler(int sig, siginfo_t *si, void *uc)
+{
+    ucontext_t *u = uc;
+    void *bt[24];
+    int n = backtrace(bt, 24);
+    tl_log_line("CRASH: signal %d (%s), rip %p, fault address %p",
+                sig, strsignal(sig), (void *)(uintptr_t)u->uc_mcontext.gregs[REG_RIP], si->si_addr);
+    backtrace_symbols_fd(bt, n < 0 ? 0 : n, 2);
+    if (tl_x64_crash_note) tl_x64_crash_note();
+    _exit(128 + sig);
+}
 
 static void sleep_ms(long ms) { struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L }; nanosleep(&ts, NULL); }
 
@@ -31,6 +49,10 @@ int main(int argc, char **argv)
     const char *frames = argc > 3 ? argv[3] : "/tmp/opencode/rfl-frames";
     mkdir(data, 0777);
     mkdir(frames, 0777);
+    struct sigaction sa = { .sa_sigaction = crash_handler, .sa_flags = SA_SIGINFO };
+    sigemptyset(&sa.sa_mask);
+    static const int faults[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+    for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) sigaction(faults[i], &sa, NULL);
     tl_set_data_dir(data);
     tl_log_line("driver: apk=%s data=%s frames=%s", apk, data, frames);
 
