@@ -40,7 +40,7 @@ done
 
 # The floor gate: the highest GLIBC version tag a file references must be <= FLOOR.
 # An empty ceiling (no GLIBC symbols at all) passes; anything above fails the release.
-ceiling() { objdump -T "$1" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -1; }
+ceiling() { objdump -T "$1" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -1 || true; }
 gate() {
     local c; c="$(ceiling "$1")"
     if [ -n "$c" ] && [ "$(printf '%s\n%s\n' "$FLOOR" "$c" | sort -V | tail -1)" != "$FLOOR" ]; then
@@ -62,6 +62,14 @@ RFL_OUT="$OUT" "$ROOT/scripts/package-linux.sh" "$OUT"
 podman image exists "$IMG" || podman build -t "$IMG" -f "$CF" "$(dirname "$CF")"
 podman run --rm -v "$ROOT:$ROOT" -w "$ROOT" -e RFL_OUT="$OUT" "$IMG" \
     bash scripts/package-appimage.sh "$OUT"
+# A rootful podman run would leave root-owned appdir/tool output behind, blocking
+# the host-side extract/checksum steps below; rootless maps to the invoking user
+# and this never fires (same guard as build-linux-compat.sh).
+foreign="$(find "$OUT" ! -user "$(id -un)" -print -quit)"
+if [ -n "$foreign" ]; then
+    echo "release: fixing ownership ($foreign)" >&2
+    sudo chown -R "$(id -u):$(id -g)" "$OUT"
+fi
 EX="$(mktemp -d)"
 ( cd "$EX" && "$OUT/$NAME-x86_64.AppImage" --appimage-extract > /dev/null )
 gate "$EX/squashfs-root/usr/lib/libSDL2-2.0.so.0"

@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
 OUT="$1"; mkdir -p "$OUT"
-COMPAT="${RFL_OUT:-$ROOT/out/linux}"
+COMPAT="${RFL_OUT:-$ROOT/out/linux-old}"
 TOOL="$COMPAT/tools/appimagetool-x86_64.AppImage"
 if [ ! -x "$TOOL" ]; then
     mkdir -p "$(dirname "$TOOL")"

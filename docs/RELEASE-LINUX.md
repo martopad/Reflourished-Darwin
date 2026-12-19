@@ -15,8 +15,8 @@ All under `out/linux-old` (or `$RFL_OUT`), named after the game version
 | File | What it is |
 |---|---|
 | `PvZ2-Reflourished-<game>-Linux-x64.tar.gz` (+ `.sha256sums`) | `rfl-linux-window`, `rfl-linux-driver`, `rfl-launch.sh`, desktop entry, icon, `README-linux.txt` |
-| `PvZ2-Reflourished-<game>-Linux-x64-x86_64.AppImage` | the same, plus `libSDL2-2.0.so.0` bundled from the compat environment (AppRun puts it first on the library path) |
-| `PvZ2-Reflourished-<game>-Linux-x64.flatpak` | the same over `org.freedesktop.Platform` 24.08 (`flatpak/io.github.oenderg.reflourished-darwin.yml`) |
+| `PvZ2-Reflourished-<game>-Linux-x64-x86_64.AppImage` | the two binaries, the launcher, the desktop entry, the icon and `libSDL2-2.0.so.0` bundled from the compat environment (AppRun puts it first on the library path); no README |
+| `PvZ2-Reflourished-<game>-Linux-x64.flatpak` | the two binaries, the launcher, the desktop entry and the icon over `org.freedesktop.Platform` 24.08 — no README, no bundled SDL2 (the runtime's); `flatpak/io.github.oenderg.reflourished-darwin.yml` |
 
 **No game code ships.** The 1.3 GB OBB downloads from the mod's link on first
 launch and is checked (size + sha256 from `data/game-1.5.0.json`) before the game
@@ -57,7 +57,9 @@ The binaries that come out of it are the ones all three artifacts package.
     scripts/release-linux.sh --skip-build # package what is already in RFL_OUT
     RFL_SMOKE_APK=<apk> RFL_SMOKE_DATA=<data-dir> scripts/release-linux.sh --smoke
 
-The individual steps, for when one of them is the thing being fixed:
+The individual steps, for when one of them is the thing being fixed (the packagers
+default to the release tree `out/linux-old`, like the compat builder; for the dev
+tree pass `RFL_OUT=out/linux` explicitly):
 
     scripts/build-linux-compat.sh                                   # compat build
     RFL_OUT=$PWD/out/linux-old scripts/package-linux.sh out/linux-old
@@ -75,8 +77,9 @@ TARGET_STEAM_DECK.md). appimagetool runs as the container's root with
 
 ## Verification gates
 
-A release is not cut until all of these pass; `release-linux.sh` runs the first two
-automatically (and `--smoke` the third):
+A release is not cut until all of these pass. `release-linux.sh` runs the ceilings
+gate (1) automatically for every release and the boot gate (2) only under
+`--smoke`; the flatpak boot check (3) is manual:
 
 1. **Ceilings** — `objdump -T <bin> | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1`
    is ≤ `2.36` for `rfl-linux-window`, `rfl-linux-driver` and the AppImage's
