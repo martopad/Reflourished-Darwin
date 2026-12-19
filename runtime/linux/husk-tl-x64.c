@@ -205,6 +205,11 @@ static void on_svc(CPU *c, uint32_t imm)
     }
     if (e->k == K_RAW) { e->raw(c, e->user); return; }
     if (e->k == K_VA) { call_va(c, e); return; }
+    if (!e->sig) {   /* a signature-less entry reached the argument gather: name it, answer 0, and carry on */
+        tl_log_line("x64: stub %u (%s) has no signature; the guest gets 0", imm, e->name ? e->name : "?");
+        c->x[0] = 0;
+        return;
+    }
     uint64_t slots[24], xmm[2];
     int n = gather(c, e->sig + 1, slots, 24);
     if (e->trace && g_trace_left > 0 && !strncmp(e->name, "inflate", 7) && slots[0]) {
@@ -345,6 +350,7 @@ typedef struct { const char *name, *sig; } sigent;
 static sigent k_sigs[] = {
 #include "sigs-tables.inc"
 #include "sigs-gl.inc"
+#include "sigs-jni.inc"
 };
 static int sig_cmp(const void *a, const void *b) { return strcmp(((const sigent *)a)->name, ((const sigent *)b)->name); }
 static pthread_once_t g_sig_once = PTHREAD_ONCE_INIT;

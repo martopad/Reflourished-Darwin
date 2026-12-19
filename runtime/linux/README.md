@@ -22,25 +22,28 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
 - `cc.sh` — the Linux compile command: clang, `-std=gnu11`, `-D_GNU_SOURCE`, the compat layer
   force-included, the shared include paths, and ScarletNX's headers from the checkout below.
 - `build-scarletnx.sh <folder>` — fetches ScarletNX at the commit the Windows build pins
-  (`c2057750a376efca3f983cdadb2c5ad6b060ab1f`), applies `runtime/win/x64/scarletnx/scarletnx.patch`,
+  (`c2057750a376efca3f983cdadb2c5ad6b060ab1f`), applies `runtime/linux/scarletnx.patch`,
   and builds `scarletnx-recompiler` natively. The libraries land in
   `<folder>/build/lib/src/gnuabi/gnuabi-recompiler/`.
 - `build-linux.sh [objects|starttest]` — the phase entry point: builds the runtime sources
   first (so a compile failure shows before the network is touched), ScarletNX last. The
   `starttest` target links `out/linux/rfl-linux-starttest`, the boot harness, against the
   ScarletNX recompiler archives in the order the Windows x64 build uses.
-- `linux-starttest.c` — the boot harness (Phase 1): the Linux counterpart of
-  `runtime/win/win-starttest.c`. Loads the game's four libraries from an extracted
-  `lib/arm64-v8a` directory, walks their constructors in the driver's order, and stops where
-  translation stops: no guest code runs until Phase 2's recompiler.
+- `linux-starttest.c` — the boot harness (Phase 2 gate): the Linux counterpart of
+  `runtime/win/x64/x64-starttest.c`. Loads the game's four libraries from an extracted
+  `lib/arm64-v8a` directory, translates them into one cached module with ScarletNX, and runs
+  their constructors and `JNI_OnLoad` as translated code — the gate is `JNI_OnLoad` returning a
+  version. It installs a crash handler that prints the faulting rip and a host backtrace.
 - `husk-tl-aot-linux.c` — the aot stand-in, block for block `runtime/win/husk-tl-aot-win.c`:
   `tl_aot_ready` is false and the address helpers map a guest address into the library the
   loader has at run time.
-- `husk-tl-linux-standins.c` — the Android framework pieces PvZ2 does not use, the
-  code-write emulation, the translation seam (`tl_x64_*`, `tl_guest_call*`) and the host
-  services (CDN, http, audio, EGL pool, level check), answering "not here" the way
-  `runtime/win/husk-tl-win-standins.c` and `runtime/win/x64/husk-tl-x64.c` do for Windows
-  (Linux's loader gives one RWX view, so the guest's stores need no emulation).
+- `husk-tl-x64.c` — the translation glue: the SysV AMD64 port of `runtime/win/x64/husk-tl-x64.c`
+  (stub page of `svc #n; ret`, `tl_x64_invoke`/`tl_x64_reverse`, 32-byte guest-callback thunks,
+  ScarletNX module cache, code-range registration). This is where arm64 code executes.
+- `husk-tl-linux-standins.c` — the Android framework pieces PvZ2 does not use, the code-write
+  emulation and the host services (CDN, http, audio, EGL pool, level check), answering "not here"
+  the way `runtime/win/husk-tl-win-standins.c` does for Windows (Linux's loader gives one RWX
+  view, so the guest's stores need no emulation).
 - `tl-linux-compat.c` — the Linux implementations of the Darwin calls the runtime makes that
   Linux answers differently (the role `runtime/win/tl-win-compat.c` plays for Windows).
 - `compat/` — the headers the runtime includes that Linux does not carry, in the same shape as
@@ -67,25 +70,28 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
 
 ## Status
 
-Phase 1 of the Linux port is complete: the runtime boots. `./build-linux.sh starttest` links
-46 objects into `out/linux/rfl-linux-starttest`, and running it on an extracted
-`lib/arm64-v8a` directory maps and relocates all four of the game's libraries into the
-fixed-address RWX region (0x5A0000000000, the same address the Windows x64 build reserves),
-walks every constructor list (2 + 0 + 1046 + 41 entries), and reports 57 unresolved imports
-— the GL, OpenSLES and a few libc symbols the bionic tables do not carry, which Phase 2's
-recompiler resolves the way Windows' ANGLE wiring does. The deepest point reached is the
-loader's bookkeeping: the first guest instruction fetch is Phase 2's boundary, because every
-constructor and JNI_OnLoad is a guest call, and the translation stand-in logs the first one
-and returns 0.
+Phase 2 of the Linux port is complete: arm64 game code executes under ScarletNX's
+recompiler. `./build-linux.sh starttest` links 47 objects into `out/linux/rfl-linux-starttest`,
+and running it on an extracted `lib/arm64-v8a` directory maps and relocates all four of the
+game's libraries into the fixed-address RWX region (0x5A0000000000, the same address the
+Windows x64 build reserves), translates 97636 functions across the five code ranges into one
+cached module, and then runs the constructors and `JNI_OnLoad` **as translated code** — the
+gate: libNimble's `JNI_OnLoad` returns 0x10006 and libPVZ2's returns 0x10004, the moment the
+port's guest first executes. The translation glue is `runtime/linux/husk-tl-x64.c`, the SysV
+port of the Windows `runtime/win/x64/husk-tl-x64.c` (stub page, `tl_x64_invoke`/`tl_x64_reverse`,
+thunks, ScarletNX module cache under the data dir); the virtual-x18 slot is a pthread key
+(`husk-tl-ld.c`), so x18-using instructions are rewritten and the per-library warning is gone;
+the signature tables are generated with `--lp64` (`runtime/win/x64/gen-sigs.py`) plus the
+hand-carried JNI entries in `runtime/linux/sigs-jni.inc`; and `runtime/linux/scarletnx.patch`
+is the Windows patch minus its two Windows-only hunks, so ScarletNX's per-entry STMXCSR stays
+(SysV MXCSR is caller-saved). 57 imports remain unresolved — the GL, OpenSLES and a few libc
+symbols the bionic tables do not carry; the guest tolerates them here, and Phase 3's ANGLE/Mesa
+wiring resolves them the way Windows does.
 
 Known gaps: the guest's own `setsockopt(SO_NOSIGPIPE)` reaches the Linux kernel as an unknown
 option and answers EINVAL (callers ignore the result; the runtime check belongs to the host
 phase); the link emits a `DT_TEXTREL in a PIE` warning for the guest libraries, harmless
 because the single RWX view applies the guest's DT_TEXTREL relocations in place with no view
 trick (the loader parses the flag into `textrel` — `runtime/src/translation-layer/husk-tl-elf.c`
-— with no consumer in `runtime/src` yet); the virtual x18 slot probe has no Linux x86-64
-implementation — Windows answers it with `TLS_OUT_OF_INDEXES` (husk-tl-ld.c), Darwin with
-`pthread_key_create`, and the `#else` returns false — so the log warns once per library that
-x18-using instructions will not be rewritten (the slot check belongs to Phase 2, with
-pthread keys and the recompiler). Not yet: the host glue (window, input, OBB download, audio,
-update feed), and anything a running game has to show.
+— with no consumer in `runtime/src` yet). Not yet: the host glue (window, input, OBB download,
+audio, update feed), the 57 unresolved imports, and anything a running game has to show.
