@@ -242,6 +242,11 @@ static void *tap_thread(void *arg)
 static void *game_thread(void *arg)
 {
     tl_ga_config *cfg = arg;
+    /* TL_AUDIO=0 means silent, the knob the Windows and Mac hosts gate with before they call
+     * tl_audio_install() (pvz2-windows.c's launch_game, pvz2-macos.m); the Linux install
+     * honours TL_AUDIO_MUTE itself (paced silence), husk-tl-audio-linux.c. */
+    void tl_audio_install(void);
+    if (!getenv("TL_AUDIO") || atoi(getenv("TL_AUDIO"))) tl_audio_install();
     bool ok = tl_pvz2_start(cfg) && tl_pvz2_run();
     atomic_store(&g_ready, 1);
     atomic_store(&g_failed, !ok);

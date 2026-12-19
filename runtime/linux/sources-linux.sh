@@ -16,7 +16,10 @@ LINUX_CORE="$H/tl-linux-compat.c $H/husk-tl-linux-standins.c $H/husk-tl-aot-linu
 
 # The game: the driver and the host-agnostic pieces of it, as the Windows build's game group
 # carries them minus its Windows stand-ins. The Linux host's OBB download (husk-obb-linux.c,
-# the Windows port's husk-obb-win.c in POSIX) is in this group; window, input, audio and the
-# update feed come in a later phase (runtime/linux/README.md, "Status"), where the Windows
-# build's pvz2-windows.c and friends get their Linux counterparts.
-LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c $H/husk-obb-linux.c"
+# the Windows port's husk-obb-win.c in POSIX) is in this group; audio has its Linux counterpart
+# now -- husk-tl-audio-linux.c's tl_audio_install() replaces the stand-in (it dlopens
+# libpulse-simple, so there is no link-time dependency) -- next to husk-tl-sound.c, which
+# lazily calls it. Window, input and the update feed come in a later phase
+# (runtime/linux/README.md, "Status"), where the Windows build's pvz2-windows.c and friends
+# get their Linux counterparts.
+LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c $H/husk-obb-linux.c $H/husk-tl-audio-linux.c"

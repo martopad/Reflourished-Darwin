@@ -47,13 +47,13 @@ void tl_codewrite_note_protect(void *addr, size_t len, int prot) { (void)addr; (
 /* ------------------------------------------------------------- host services
  *
  * The host services the shared sources call that the Linux build has no counterpart for yet
- * (the host, its network, audio and the level check come in a later phase;
+ * (the host, its network and the level check come in a later phase;
  * runtime/linux/README.md "Status"). They answer "not here", the way Windows' own stand-ins
- * do; the game's start-up path reaches none of them before its first frame. */
+ * do; the game's start-up path reaches none of them before its first frame. Audio has its
+ * counterpart now: husk-tl-audio-linux.c's tl_audio_install(). */
 void tl_http_install(void) {}
 int tl_dns_servers(char out[][64], int max) { (void)out; (void)max; return 0; }
 unsigned tl_egl_swap_buffers_pooled(unsigned (*swap)(void *, void *), void *display, void *surface) { return swap(display, surface); }
-void tl_audio_install(void) {}
 int tl_pvz2_level_valid(const char *path, char *err, size_t n) { (void)path; if (err && n) snprintf(err, n, "no level check on Linux yet"); return -1; }
 bool tl_assetstream_stored(const char *name, int *fd, int64_t *off, int64_t *len)
 {
