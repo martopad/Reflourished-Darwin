@@ -79,5 +79,33 @@ size_t tl_linux_stack_size(pthread_t t);
 FILE *funopen(const char *path, int (*readfn)(void *, char *, int), int (*writefn)(void *, const char *, int),
               fpos_t (*seekfn)(void *, fpos_t, int), int (*closefn)(void *));
 
+/* Memory the guest can free: Android code frees with free() what it got from
+ * memalign/posix_memalign, and glibc cannot free an aligned block that way. So every
+ * allocation the runtime or the guest makes goes through tl_malloc and friends, which keep
+ * a header in front of each block sized in Android's size classes (the game writes past the
+ * end of some objects -- repo issue #45 -- and the classes' slack absorbs it, as on Windows).
+ * tl_free also takes a plain glibc block (one a libc function returned), told apart by the
+ * header's magic. Same shape as win-compat.h's block, which this mirrors. */
+void *tl_malloc(size_t n);
+void *tl_calloc(size_t n, size_t m);
+void *tl_realloc(void *p, size_t n);
+void  tl_free(void *p);
+int   tl_posix_memalign(void **out, size_t align, size_t n);
+void *tl_memalign(size_t align, size_t n);
+size_t tl_malloc_usable_size(const void *p);
+char *tl_strdup(const char *s);
+char *tl_strndup(const char *s, size_t n);
+
+#ifndef TL_LINUX_COMPAT_IMPL
+#define malloc tl_malloc
+#define calloc tl_calloc
+#define realloc tl_realloc
+#define free tl_free
+#define posix_memalign tl_posix_memalign
+#define memalign tl_memalign
+#define strdup tl_strdup
+#define strndup tl_strndup
+#endif
+
 #endif /* __linux__ */
 #endif

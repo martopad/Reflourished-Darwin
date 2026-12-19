@@ -230,6 +230,36 @@ static bool open_platform(size_t host_bytes, char *err, size_t errlen)
     g_x.size = size;
     return true;
 }
+#elif defined(__linux__)
+/* Linux lets a process execute memory it wrote itself -- on x86-64 W^X is a policy, not a
+ * mechanism -- so there is one view, readable, writable and executable at once: rx and rw are
+ * the same address, as on Windows. The region sits at the fixed address the Windows x86-64
+ * build reserves (0x5A0000000000, far above any mmap_min_addr and inside the 47-bit user
+ * space): the translation is kept by address, so the same place every run keeps caches and
+ * recorded addresses stable. MAP_FIXED_NOREPLACE refuses a range that is taken instead of
+ * silently moving the region, so the fixed address is tried first and the anywhere fallback
+ * only runs when that address is genuinely unavailable. */
+static bool open_platform(size_t host_bytes, char *err, size_t errlen)
+{
+    if (getenv("TL_XMEM_MIB")) host_bytes = (size_t)atoi(getenv("TL_XMEM_MIB")) << 20;
+    size_t size = (host_bytes + TL_XMEM_PAGE - 1) & ~(size_t)(TL_XMEM_PAGE - 1);
+    uint8_t *base = MAP_FAILED;
+#if defined(__x86_64__)
+    base = mmap((void *)(uintptr_t)0x5A0000000000ull, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+#endif
+    if (base == MAP_FAILED) base = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) {
+        snprintf(err, errlen, "mmap of %zu MiB failed: %s", size >> 20, strerror(errno));
+        return false;
+    }
+    g_x.rx = g_x.rw = base;
+    g_x.size = size;
+    tl_log_line("xmem: %zu MiB RWX region at %p%s", size >> 20, (void *)base,
+                (uintptr_t)base == 0x5A0000000000ull ? "" : " (the fixed address was taken; anywhere will do)");
+    return true;
+}
 #else
 /* A Mac (or a plain host): two views of ordinary memory. */
 static bool open_platform(size_t host_bytes, char *err, size_t errlen)
@@ -383,7 +413,7 @@ size_t tl_xmem_size(void)  { return g_x.size; }
 bool tl_xmem_writable_view_executable(void)
 {
     if (!g_x.open || !g_x.rw) return false;
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     return true;   /* the one view is executable already */
 #endif
     int r = mprotect(g_x.rw, g_x.size, PROT_READ | PROT_WRITE | PROT_EXEC);
