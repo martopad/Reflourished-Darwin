@@ -49,15 +49,20 @@ flatpak build-update-repo --generate-static-deltas --gpg-sign="$KEY" "$WORK/repo
 rsync -a --delete --exclude '.git/' --exclude 'state/' --exclude 'tmp/' --exclude '.lock' "$WORK/repo/" "$CHECKOUT/"
 
 # 4. The file-based add: the .flatpakrepo at the repo root carries the public key
-#    (GPGKey=) so `remote-add --from` verifies without a separate key import.
-KEY_ARMORED="$(gpg --armor --export "$KEY" | sed ':a;N;$!ba;s/\n/\\n/g')"
+#    (GPGKey=) so `remote-add --from` verifies without a separate key import. The
+#    value is base64 of the BINARY export, unquoted, exactly as Flathub's own
+#    .flatpakrepo carries it: flatpak base64-decodes the field straight into the
+#    keyring, so an ASCII-armored block -- even with newlines escaped -- decodes to
+#    nothing importable and the add dies with "GPG: Unable to export keys:
+#    GPGME: No data". Verified against dl.flathub.org's file on the same box.
+KEY_B64="$(gpg --export "$KEY" | base64 -w0)"
 {
     echo "[Flatpak Repo]"
     echo "Title=PvZ2 Reflourished (Linux x64)"
     echo "Url=$URL"
     echo "Description=PvZ2: Reflourished running natively on Linux x64. Self-hosted OSTree remote for the fork's flatpak; the release carries no game data (the APK comes from the player, the 1.3 GB OBB downloads on first launch)."
     echo "Homepage=https://github.com/martopad/Reflourished-Darwin"
-    printf 'GPGKey="%s"\n' "$KEY_ARMORED"
+    printf 'GPGKey=%s\n' "$KEY_B64"
 } > "$CHECKOUT/flatpak-remote.flatpakrepo"
 
 # 5. Commit and push. Never force: this repo's history is the audit trail of what
