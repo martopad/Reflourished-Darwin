@@ -6295,13 +6295,26 @@ static void *gl_main(void *arg)
                     tl_log_line("pvz2: startup gate: the guest has installed MainMenu (Windows)");
                 }
             }
+            /* The gate above reads the guest's converted data through
+             * tl_aot_guest_data_ptr_any, which the Linux loader never fills (the Mac's
+             * mach_vm search fills g_app_object; here app stays 0), so
+             * g_save_gate_read never sets and the smoothness reset below pins
+             * smooth_since to now forever -- started=0 with frames flowing. Frames
+             * flowing steadily is the honest "past start-up" on these hosts: the game
+             * draws its own UI, which is what the hosts' tap wait already trusts (600
+             * frames, the same count), and by then any start-up splash is long over,
+             * so the hosts holding the window size until started is not loosened. */
+            if (!atomic_load(&g_save_gate_read) && tl_pvz2_frames() >= 600) {
+                atomic_store(&g_save_gate_read, true);
+                tl_log_line("pvz2: startup gate: the gate cannot read the guest's data here; 600 frames are flowing, taking that as past start-up");
+            }
 #endif
             double t = now_s();
             if (last == 0 || t - last > 0.15 || !atomic_load(&g_save_gate_read)) smooth_since = t;
             last = t;
             if (t - smooth_since >= 2.0) {
                 atomic_store(&g_started, true);
-                tl_log_line("pvz2: the game has started (its save is loaded, and it has run smoothly for 2 s)");
+                tl_log_line("pvz2: the game has started (past the startup gate, and it has run smoothly for 2 s)");
             }
         }
         /* A test hook: raise a signal on the game thread, so that the guest's
