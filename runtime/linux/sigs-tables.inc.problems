@@ -1,6 +1,5 @@
 _exit (_exit): void (int) __attribute__=?void (int) __attribute__, (noreturn)=?(noreturn)
 _Exit (_Exit): void (int) __attribute__=?void (int) __attribute__, (noreturn)=?(noreturn)
-wcstold (b_wcstold): v2u64=?unsigned long long __attribute__((ext_vector_type(2)))
 div (div): div_t=!
 lldiv (lldiv): lldiv_t=!
 longjmp (longjmp): (noreturn)=?(noreturn)
