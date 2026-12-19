@@ -44,9 +44,12 @@ static void sleep_ms(long ms) { struct timespec ts = { ms / 1000, (ms % 1000) * 
 
 int main(int argc, char **argv)
 {
-    const char *apk = argc > 1 ? argv[1] : "/home/martin/Coding/pvz2_reflourished_linux/PvZ2 Reflourished 1.5.0.apk";
-    const char *data = argc > 2 ? argv[2] : "/tmp/opencode/rfl-driver-data";
-    const char *frames = argc > 3 ? argv[3] : "/tmp/opencode/rfl-frames";
+    /* The APK is required: there is no default that is not a personal path or a game file in
+     * the repo. The data and frame directories default under out/, which the repo ignores. */
+    if (argc < 2) { fprintf(stderr, "usage: %s <apk> [data-dir] [frames-dir]\n", argv[0]); return 2; }
+    const char *apk = argv[1];
+    const char *data = argc > 2 ? argv[2] : "out/linux/rfl-driver-data";
+    const char *frames = argc > 3 ? argv[3] : "out/linux/rfl-frames";
     mkdir(data, 0777);
     mkdir(frames, 0777);
     struct sigaction sa = { .sa_sigaction = crash_handler, .sa_flags = SA_SIGINFO };
