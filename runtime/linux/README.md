@@ -89,9 +89,17 @@ thunks, ScarletNX module cache under the data dir); the virtual-x18 slot is a pt
 the signature tables are generated with `--lp64` (`runtime/win/x64/gen-sigs.py`) plus the
 hand-carried JNI entries in `runtime/linux/sigs-jni.inc`; and `runtime/linux/scarletnx.patch`
 is the Windows patch minus its two Windows-only hunks, so ScarletNX's per-entry STMXCSR stays
-(SysV MXCSR is caller-saved). 57 imports remain unresolved — the GL, OpenSLES and a few libc
-symbols the bionic tables do not carry; the guest tolerates them here, and Phase 3's ANGLE/Mesa
-wiring resolves them the way Windows does.
+(SysV MXCSR is caller-saved). Phase 3 adds a Linux EGL branch in `husk-tl-egl.c` (native libEGL
+via dlopen, headless pbuffer first, X11 display as the working fallback) and a headless driver
+(`runtime/linux/linux-driver.c`) that runs the real game: the GL imports resolve through EGL
+(one unresolved import left, `pthread_attr_setstack`, down from 57), translation succeeds (the
+stub page is opened by `tl_x64_translate` now, so the driver path is not rejected), and 104702
+functions translate. The driver's deepest point is the game's start-up: after translation the
+guest begins running and calls a near-NULL address (`undefined instruction ... at 0xa88`, the
+caller in libc++_shared code) before any frame is drawn — a guest-side bad pointer in the game's
+start-up, not an import or EGL blocker, so the first frame is not reached yet. Phase 4 must find
+why the game's start-up calls 0xa88 (a NULL function pointer or a libRFLib hook trampoline) and
+get it to the activity loop and a rendered frame.
 
 Known gaps: the guest's own `setsockopt(SO_NOSIGPIPE)` reaches the Linux kernel as an unknown
 option and answers EINVAL (callers ignore the result; the runtime check belongs to the host
