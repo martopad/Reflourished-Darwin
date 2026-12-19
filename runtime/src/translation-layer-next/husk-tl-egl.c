@@ -53,6 +53,7 @@ static struct {
 
 /* ANGLE's entry points */
 static void *(*a_eglGetProcAddress)(const char *);
+static EGLDisplay (*a_eglGetDisplay)(void *);          /* native EGL (Linux): the default/X11 display */
 static EGLDisplay (*a_eglGetPlatformDisplayEXT)(EGLenum, void *, const EGLint *);
 static EGLBoolean (*a_eglInitialize)(EGLDisplay, EGLint *, EGLint *);
 static EGLBoolean (*a_eglTerminate)(EGLDisplay);
@@ -97,14 +98,21 @@ bool tl_egl_init(const char *egl_path, const char *gles_path, const char *frame_
     E.gles = gles_path ? dlopen(gles_path, RTLD_NOW | RTLD_LOCAL) : E.egl;
     if (!E.gles) { tl_log_line("egl: cannot load %s: %s", gles_path, dlerror()); pthread_mutex_unlock(&E.lock); return false; }
     void *g = E.egl;
-    LOAD(g, eglGetProcAddress); LOAD(g, eglInitialize); LOAD(g, eglTerminate); LOAD(g, eglQueryString); LOAD(g, eglGetConfigs);
+    LOAD(g, eglGetProcAddress); LOAD(g, eglGetDisplay); LOAD(g, eglInitialize); LOAD(g, eglTerminate); LOAD(g, eglQueryString); LOAD(g, eglGetConfigs);
     LOAD(g, eglChooseConfig); LOAD(g, eglGetConfigAttrib); LOAD(g, eglCreateContext); LOAD(g, eglDestroyContext);
     LOAD(g, eglCreateWindowSurface); LOAD(g, eglCreatePbufferSurface); LOAD(g, eglDestroySurface); LOAD(g, eglQuerySurface);
     LOAD(g, eglSurfaceAttrib); LOAD(g, eglMakeCurrent); LOAD(g, eglSwapBuffers); LOAD(g, eglSwapInterval);
     LOAD(g, eglGetCurrentContext); LOAD(g, eglGetCurrentSurface); LOAD(g, eglGetCurrentDisplay); LOAD(g, eglBindAPI);
     LOAD(g, eglQueryAPI); LOAD(g, eglGetError); LOAD(g, eglWaitGL); LOAD(g, eglWaitNative); LOAD(g, eglReleaseThread);
     a_eglGetPlatformDisplayEXT = a_eglGetProcAddress ? a_eglGetProcAddress("eglGetPlatformDisplayEXT") : NULL;
+#if defined(__linux__)
+    /* Native EGL: eglGetDisplay gives the default (X11) display, and the headless
+     * surfaceless/device platforms need eglGetPlatformDisplayEXT only when present.
+     * Its absence is not fatal here the way it is for ANGLE. */
+    if (!a_eglGetPlatformDisplayEXT) tl_log_line("egl: no eglGetPlatformDisplayEXT; the default display will be used");
+#else
     if (!a_eglGetPlatformDisplayEXT) { tl_log_line("egl: ANGLE has no eglGetPlatformDisplayEXT"); pthread_mutex_unlock(&E.lock); return false; }
+#endif
     /* GLES functions this layer itself calls (frame capture) */
     a_glReadPixels = a_eglGetProcAddress("glReadPixels");
     a_glGetIntegerv = a_eglGetProcAddress("glGetIntegerv");
@@ -143,7 +151,26 @@ static EGLDisplay w_eglGetDisplay(void *native)
         const EGLint attribs[] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, 0x3208, EGL_NONE };
         E.display = a_eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, NULL, attribs);
         tl_log_line("egl: display %p (ANGLE over Direct3D 11)", E.display);
+#elif defined(__linux__)
+        /* Native EGL, headless first. The surfaceless and device platforms render to a
+         * pbuffer with no window at all; a driver without them (or a Mesa that cannot make
+         * a surfaceless screen, as here) falls back to the X11 default display, and a pbuffer
+         * on it is still windowless -- the frame dump never needs a visible window. */
+        if (a_eglGetPlatformDisplayEXT) {
+            E.display = a_eglGetPlatformDisplayEXT(0x3133 /* EGL_MESA_platform_surfaceless */, NULL, NULL);
+            if (E.display) tl_log_line("egl: display %p (surfaceless)", E.display);
+        }
+        if (!E.display && a_eglGetPlatformDisplayEXT) {
+            E.display = a_eglGetPlatformDisplayEXT(0x3131 /* EGL_EXT_platform_device */, NULL, NULL);
+            if (E.display) tl_log_line("egl: display %p (device)", E.display);
+        }
+        if (!E.display && a_eglGetDisplay) {
+            E.display = a_eglGetDisplay(NULL /* EGL_DEFAULT_DISPLAY */);
+            if (E.display) tl_log_line("egl: display %p (default / X11)", E.display);
+        }
+        if (!E.display) tl_log_line("egl: no display (surfaceless, device and X11 all failed); continuing without GL");
 #else
+        /* macOS: ANGLE over Metal */
         const EGLint attribs[] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE, EGL_NONE };
         E.display = a_eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, NULL, attribs);
         tl_log_line("egl: display %p (ANGLE over Metal)", E.display);
