@@ -14,14 +14,14 @@
  * resamples to the sink's rate, so the 24 kHz hack husk-tl-audio.c carries for AudioQueue (which
  * only opens at 44.1/48 kHz) has nothing to fix here -- and with half a second of explicit
  * server-side headroom (pulse_open), so producer jitter drains the buffer nowhere near empty.
- * The headroom's size is env-tunable (the TL_AUDIO_*_FRAMES knobs in pulse_open) for the Deck
- * splice investigation: the Deck's PipeWire 1.6.8 at clock.quantum 512 splices the game's stream
- * ~10/s at frame offsets 0 and 448 (mod 512) while speaker-test records clean, and the default
- * tlength of 24000 frames is 448 mod 512 -- exactly the second seam offset -- so the hypothesis
- * under test is that the attr sizes and the Deck's quantum interact badly. The knobs re-cut
- * tlength/maxlength/prebuf/minreq (TL_AUDIO_ATTR_DEFAULT=1 hands the whole attr to the server)
- * so a Deck run can test variants without a rebuild; the defaults reproduce the bytes this file
- * has always asked for.
+ * The headroom's size is env-tunable (the TL_AUDIO_*_FRAMES knobs in pulse_open) and its defaults
+ * are quantum-aligned because of a finding: the Deck's PipeWire 1.6.8 at clock.quantum 512 spliced
+ * the game's stream ~10/s at frame offsets 0 and 448 (mod 512) while speaker-test recorded clean,
+ * and the old tlength of 24000 frames is 448 mod 512 -- exactly the second seam offset. Re-cut to
+ * the aligned sizes (tlength 24576 frames, minreq 512) the popping stopped completely on the Deck
+ * (user-confirmed, 2026-12-20); handing the whole attr to the server (TL_AUDIO_ATTR_DEFAULT=1) did
+ * NOT fix it. The knobs still re-cut tlength/maxlength/prebuf/minreq, so the next variant is a
+ * matter of the environment, not a rebuild.
  *
  * libpulse-simple.so.0 is dlopen'd at install time, never linked: the bookworm compat container
  * that builds the release artifacts has no libpulse-dev, and the flatpak runtime
@@ -112,28 +112,29 @@ static bool pulse_open(int rate, int channels)
      * still parks while the buffer is at tlength (the pacing is unchanged), and the
      * half second of headroom absorbs producer jitter up to half a second.
      *
-     * The env knobs re-cut that headroom for the Deck splice investigation, whose hypothesis
-     * is quantum alignment: the Deck's PipeWire 1.6.8 runs at clock.quantum 512 and splices
-     * the game's stream ~10/s, the seams at frame offsets 0 and 448 (mod 512) -- and the
-     * default tlength of 24000 frames is 448 mod 512, exactly the second seam offset. If the
-     * attr sizes and the Deck's quantum interact badly, a quantum-aligned variant (24576 =
-     * 48 * 512 frames) or the server's own choice (TL_AUDIO_ATTR_DEFAULT=1) changes the
-     * answer, and the knobs make those runs a matter of the environment, not a rebuild.
-     * The defaults reproduce the bytes this file has always asked for at any rate/channels:
-     * tlength = maxlength = rate/2 frames (0.5 s), prebuf half of that (a quarter second),
-     * minreq rate/100 frames (10 ms). Bytes = frames * channels * 2; a knob value past
-     * 2^28 frames clamps, and bytes are additionally capped so channels cannot overflow
-     * uint32 (the game is stereo, so neither cap is reachable in practice).
+     * The env knobs re-cut that headroom; their defaults are now quantum-aligned because of a
+     * finding, not a hypothesis: the Deck's PipeWire 1.6.8 runs at clock.quantum 512 and spliced
+     * the game's stream ~10/s under the old rate/2 defaults, the seams at frame offsets 0 and 448
+     * (mod 512) -- and 24000 frames is 448 mod 512, exactly the second seam offset. With aligned
+     * sizes (tlength 24576 = 3 * 8192, an exact multiple of every PipeWire quantum power of two up
+     * to its 8192 max -- 512: 48, 1024: 24, 2048: 12, 4096: 6, 8192: 3; minreq 512 = one quantum)
+     * the popping stopped completely on the Deck (user-confirmed); TL_AUDIO_ATTR_DEFAULT=1 (the
+     * server's own choice) did not fix it. The defaults are fixed frame counts, not rate-scaled, so
+     * the alignment holds at any rate: tlength = maxlength = 24576 frames (0.512 s at 48 kHz,
+     * 0.557 s at 44.1 kHz), prebuf half of that (12288), minreq 512 frames (10.67 ms at 48 kHz).
+     * Bytes = frames * channels * 2; a knob value past 2^28 frames clamps, and bytes are
+     * additionally capped so channels cannot overflow uint32 (the game is stereo, so neither cap
+     * is reachable in practice).
      */
     const uint32_t bytes_per_frame = (uint32_t)channels * 2u;
     uint32_t max_frames = UINT32_MAX / bytes_per_frame;   /* the byte cap; 2^28 the sanity cap */
     if (max_frames > (1u << 28)) max_frames = 1u << 28;
-    uint32_t tlength_frames = (uint32_t)rate / 2u;
+    uint32_t tlength_frames = 24576;   /* fixed frames, not rate/2: 3 * 8192, aligned to every PipeWire quantum */
     tlength_frames = tl_attr_frames("TL_AUDIO_TLENGTH_FRAMES", tlength_frames, max_frames);
     /* maxlength defaults to the (possibly overridden) tlength, so one knob moves both. */
     uint32_t maxlength_frames = tl_attr_frames("TL_AUDIO_MAXLENGTH_FRAMES", tlength_frames, max_frames);
     uint32_t prebuf_frames = tl_attr_frames("TL_AUDIO_PREBUF_FRAMES", tlength_frames / 2u, max_frames);
-    uint32_t minreq_frames = tl_attr_frames("TL_AUDIO_MINREQ_FRAMES", (uint32_t)rate / 100u, max_frames);
+    uint32_t minreq_frames = tl_attr_frames("TL_AUDIO_MINREQ_FRAMES", 512u, max_frames);  /* one 512-frame quantum */
 
     int err = 0;
     tl_pa_buffer_attr a;
