@@ -8,7 +8,11 @@
  * the mixer's clock honest.
  *
  * PulseAudio's simple API does the blocking itself: pa_simple_write() parks the caller while the
- * server-side buffer is full, so there is no ring and no feeder thread here (the Apple and
+ * server-side buffer is full. On top of that a client ring + feeder thread (TL_AUDIO_RING, on by
+ * default) decouples the guest's write cadence from the server-visible call boundary: the Deck's
+ * PipeWire-pulse 1.6.8 at clock.quantum 512 splices the stream at every pa_simple_write call, so
+ * the guest pushes into the ring and a dedicated feeder drains it in small steady units (see the
+ * ring/feeder block below and INVESTIGATION-audio-popping-grunt-2.md). (The Apple and
  * Windows files need those because AudioQueue and waveOut only hand back finished buffers).
  * The stream is opened at the guest's own rate and channel count -- no upsampling: PipeWire
  * resamples to the sink's rate, so the 24 kHz hack husk-tl-audio.c carries for AudioQueue (which
@@ -32,6 +36,7 @@
 #include "husk-tl-audio.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -39,6 +44,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "husk-tl-bionic.h"
@@ -96,6 +102,111 @@ static uint32_t tl_attr_frames(const char *name, uint32_t dflt, uint32_t max_fra
     if (end == v || *end != '\0' || n <= 0) return dflt;
     if ((uint64_t)n > max_frames) return max_frames;
     return (uint32_t)n;
+}
+
+/*
+ * The ring + feeder (TL_AUDIO_RING, on by default). The Deck's PipeWire-pulse 1.6.8 at
+ * clock.quantum 512 splices the stream at the START of every pa_simple_write call: the guest's
+ * 1024-frame pump chunk becomes one call, the server services it in two 512-frame units, and the
+ * call boundary lands exposed (measured: seams pinned at 0 mod 1024, rising with minreq, split
+ * calls at 0 AND 512 mod 1024). The dev box (quantum 1024) never seams. The fix decouples the
+ * guest's write cadence from the server-visible call cadence: the guest pushes into a client ring
+ * and blocks only when it is full (the pacing), and a dedicated feeder thread drains the ring in
+ * small steady units (TL_AUDIO_FEED_CHUNK, default 2048 = two guest chunks) so the call boundary
+ * no longer coincides with the guest pump's entry, and the server ring is kept fed ahead of the
+ * graph. See INVESTIGATION-audio-popping-grunt-2.md. TL_AUDIO_RING=0 restores the direct write.
+ */
+#define TL_RING_FRAMES  32768u        /* frames of headroom: 128 KiB stereo s16le, 0.68 s at 48 kHz */
+#define TL_FEED_IDLE_MS 20            /* flush the tail after this much quiet, so short SFX are not clipped */
+
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;                /* CLOCK_MONOTONIC, set in pulse_open */
+    int16_t *ring;                    /* channels * TL_RING_FRAMES samples */
+    size_t head, count;               /* frames */
+    int channels;
+    pthread_t thread;
+    bool thread_run, thread_alive, flush_wanted;
+    bool failed;                      /* a feeder write died: the guest hook falls back to paced silence */
+} F = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+/* Feeder batch: frames per pa_simple_write the feeder issues. 2048 (two guest chunks) halves the
+ * call rate vs 1024 without the burst pattern large minreq proved harmful; 1024 is the most
+ * conservative steady cadence. Env-tunable for the Deck A/B. */
+static uint32_t tl_feed_chunk(void)
+{
+    static uint32_t cached = 0;
+    if (cached) return cached;
+    cached = tl_attr_frames("TL_AUDIO_FEED_CHUNK", 2048u, TL_RING_FRAMES);
+    return cached;
+}
+
+static bool tl_ring_on(void)
+{
+    static int cached = -1;
+    if (cached >= 0) return cached != 0;
+    const char *v = getenv("TL_AUDIO_RING");
+    cached = (!v || atoi(v)) ? 1 : 0;
+    return cached != 0;
+}
+
+static void *pulse_feeder(void *arg)
+{
+    (void)arg;
+    int16_t *tmp = NULL;
+    size_t tmp_cap = 0;
+    const uint32_t chunk = tl_feed_chunk();
+    while (F.thread_run) {
+        pthread_mutex_lock(&F.mu);
+        while (F.thread_run && F.count < chunk && !F.flush_wanted) {
+            struct timespec dl;
+            clock_gettime(CLOCK_MONOTONIC, &dl);
+            dl.tv_nsec += (long)TL_FEED_IDLE_MS * 1000000L;
+            if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+            if (pthread_cond_timedwait(&F.cv, &F.mu, &dl) == ETIMEDOUT && F.count > 0) break; /* idle flush */
+        }
+        if (!F.thread_run) { pthread_mutex_unlock(&F.mu); break; }
+        size_t n = F.count < chunk ? F.count : chunk;
+        if (n == 0) { F.flush_wanted = false; pthread_cond_broadcast(&F.cv); pthread_mutex_unlock(&F.mu); continue; }
+        size_t ch = (size_t)F.channels;
+        if (tmp_cap < n * ch) { free(tmp); tmp = malloc(n * ch * sizeof(int16_t)); tmp_cap = n * ch; }
+        for (size_t i = 0; i < n; i++) {
+            size_t pos = (F.head + i) % TL_RING_FRAMES;
+            memcpy(&tmp[i * ch], &F.ring[pos * ch], ch * sizeof(int16_t));
+        }
+        F.head = (F.head + n) % TL_RING_FRAMES;
+        F.count -= n;
+        if (F.count < chunk) F.flush_wanted = false;   /* only the last tail flushes on a format change */
+        pthread_cond_broadcast(&F.cv);
+        pthread_mutex_unlock(&F.mu);
+        int e = 0;
+        if (P.pa_write(P.s, tmp, n * ch * 2u, &e) != 0) {
+            pthread_mutex_lock(&F.mu);
+            F.failed = true; F.thread_run = false;
+            pthread_cond_broadcast(&F.cv);
+            pthread_mutex_unlock(&F.mu);
+            tl_log_line("audio: pulse: feeder write failed (%s); paced silence from here on",
+                        P.pa_strerror && e ? P.pa_strerror(e) : "unknown");
+            break;
+        }
+    }
+    free(tmp);
+    return NULL;
+}
+
+/* Stop the feeder (format change / shutdown): signal, let it drain-or-abort, join. Safe to call
+ * when no feeder is alive. The stale samples of the old format are dropped with the ring, not
+ * drained -- they belong to the sound that is being replaced. */
+static void pulse_feeder_stop(void)
+{
+    if (!F.thread_alive) return;
+    pthread_mutex_lock(&F.mu);
+    F.thread_run = false;
+    F.flush_wanted = true;
+    pthread_cond_broadcast(&F.cv);
+    pthread_mutex_unlock(&F.mu);
+    pthread_join(F.thread, NULL);
+    F.thread_alive = false;
 }
 
 static bool pulse_open(int rate, int channels)
@@ -162,6 +273,38 @@ static bool pulse_open(int rate, int channels)
                     rate, channels, tlength_frames, maxlength_frames, prebuf_frames, minreq_frames);
     else
         tl_log_line("audio: pulse: output open, %d Hz, %d channel(s), attr server-default", rate, channels);
+
+    /* Ring + feeder (TL_AUDIO_RING, on by default): the guest pushes into the ring and blocks only
+     * when it is full (that is the pacing); the feeder drains it in small steady units, so the
+     * pa_simple_write call boundary no longer coincides with the guest pump's entry. */
+    pulse_feeder_stop();              /* defensive: never leak a previous feeder across a reopen */
+    if (tl_ring_on()) {
+        static bool cv_init = false;
+        if (!cv_init) {
+            pthread_condattr_t ca;
+            pthread_condattr_init(&ca);
+            pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+            pthread_cond_init(&F.cv, &ca);
+            pthread_condattr_destroy(&ca);
+            cv_init = true;
+        }
+        free(F.ring);
+        F.ring = calloc((size_t)TL_RING_FRAMES * (size_t)channels, sizeof(int16_t));
+        F.channels = channels; F.head = F.count = 0; F.failed = false; F.flush_wanted = false;
+        if (F.ring) {
+            F.thread_run = true;
+            if (pthread_create(&F.thread, NULL, pulse_feeder, NULL) == 0) {
+                F.thread_alive = true;
+                tl_log_line("audio: pulse: ring feeder started (%u frames, feed chunk %u, idle %d ms)",
+                            TL_RING_FRAMES, tl_feed_chunk(), TL_FEED_IDLE_MS);
+            } else {
+                F.thread_run = false;
+                tl_log_line("audio: pulse: ring feeder failed to start; falling back to direct write");
+            }
+        } else {
+            tl_log_line("audio: pulse: ring alloc failed; falling back to direct write");
+        }
+    }
     return true;
 }
 
@@ -253,6 +396,24 @@ static void pulse_stats(int frames, int channels, int rate)
                 ST.total, ST.n, who, ST.lo == INT_MAX ? 0 : ST.lo, ST.hi, rate, lat);
 }
 
+/*
+ * TL_AUDIO_WRITE_CHUNK: split each guest write into chunks of this many frames before handing them
+ * to pa_simple_write. The guest's OpenSL pump writes a fixed 1024-frame buffer; the Deck's PipeWire
+ * (clock.quantum 512) splices the stream at a write boundary when a write spans more than one
+ * quantum, so chunking to the quantum size aligns every write with the server's processing block.
+ * Default (unset) = one write per guest callback, unchanged. Caching the value: it is a constant for
+ * the process, and writes arrive ~47/s.
+ */
+static int tl_write_chunk(void)
+{
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    const char *v = getenv("TL_AUDIO_WRITE_CHUNK");
+    long n = v ? strtol(v, NULL, 10) : 0;
+    cached = (n > 0 && n <= 65536) ? (int)n : 0;
+    return cached;
+}
+
 static void pulse_write(const int16_t *samples, int frames, int channels, int rate)
 {
     if (frames <= 0 || channels <= 0 || rate <= 0) return;
@@ -267,7 +428,9 @@ static void pulse_write(const int16_t *samples, int frames, int channels, int ra
         P.rate = rate; P.channels = channels;
     } else if (rate != P.rate || channels != P.channels) {
         /* The guest's mixer came back at a different format: reopen at it (the stale samples of
-         * the old format are dropped, not drained -- they belong to the old sound). */
+         * the old format are dropped, not drained -- they belong to the old sound). Stop the feeder
+         * first so it never writes into a freed stream. */
+        pulse_feeder_stop();
         P.pa_free(P.s);
         if (!pulse_open(rate, channels)) {
             P.s = NULL; P.failed = true;
@@ -275,14 +438,55 @@ static void pulse_write(const int16_t *samples, int frames, int channels, int ra
         }
         P.rate = rate; P.channels = channels;
     }
+    const size_t bf = (size_t)channels * 2u;   /* bytes per frame */
+
+    if (tl_ring_on() && F.ring && F.thread_run) {
+        /* Ring push: the guest only fills the client ring (blocking only when it is full -- that
+         * is the pacing); the feeder thread issues the pa_simple_write calls, so the server-visible
+         * call boundary no longer coincides with the guest pump's entry. */
+        size_t done = 0;
+        pthread_mutex_lock(&F.mu);
+        while (done < (size_t)frames) {
+            while (F.thread_run && !F.failed && F.count >= TL_RING_FRAMES)
+                pthread_cond_wait(&F.cv, &F.mu);
+            if (F.failed || !F.thread_run) {
+                pthread_mutex_unlock(&F.mu);
+                P.failed = true;
+                pthread_mutex_unlock(&P.mu);
+                pace_silence((int)((size_t)frames - done), rate);
+                return;
+            }
+            const size_t room = TL_RING_FRAMES - F.count;
+            const size_t n = ((size_t)frames - done < room) ? ((size_t)frames - done) : room;
+            for (size_t i = 0; i < n; i++) {
+                const size_t pos = (F.head + F.count + i) % TL_RING_FRAMES;
+                memcpy(&F.ring[pos * (size_t)channels], &samples[(done + i) * (size_t)channels], bf);
+            }
+            F.count += n;
+            done += n;
+            pthread_cond_broadcast(&F.cv);
+        }
+        pthread_mutex_unlock(&F.mu);
+        pthread_mutex_unlock(&P.mu);
+        return;
+    }
+
+    /* Direct write (TL_AUDIO_RING off, or the feeder is not running): one pa_simple_write per guest
+     * callback, optionally split by TL_AUDIO_WRITE_CHUNK. */
     int err = 0;
-    if (P.pa_write(P.s, samples, (size_t)frames * (size_t)channels * 2u, &err) != 0) {
-        /* The stream is dead (the sink went away under us): log once and pace silence from here
-         * on, the way Apple's ring_write gives up on a queue the system stopped draining. */
-        tl_log_line("audio: pulse: the write failed (%s); paced silence from here on",
-                    P.pa_strerror && err ? P.pa_strerror(err) : "unknown");
-        P.pa_free(P.s); P.s = NULL; P.failed = true;
-        pthread_mutex_unlock(&P.mu); pace_silence(frames, rate); return;
+    const int chunk = tl_write_chunk();
+    int done = 0;
+    while (done < frames) {
+        const int n = (chunk > 0 && frames - done > chunk) ? chunk : frames - done;
+        if (P.pa_write(P.s, samples + (size_t)done * bf, (size_t)n * bf, &err) != 0) {
+            /* The stream is dead (the sink went away under us): log once and pace silence from here
+             * on, the way Apple's ring_write gives up on a queue the system stopped draining. */
+            tl_log_line("audio: pulse: the write failed (%s); paced silence from here on",
+                        P.pa_strerror && err ? P.pa_strerror(err) : "unknown");
+            P.pa_free(P.s); P.s = NULL; P.failed = true;
+            pthread_mutex_unlock(&P.mu); pace_silence(frames, rate); return;
+        }
+        done += n;
     }
     pthread_mutex_unlock(&P.mu);
 }
