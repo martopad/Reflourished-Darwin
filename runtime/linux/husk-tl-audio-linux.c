@@ -8,24 +8,25 @@
  * the mixer's clock honest.
  *
  * PulseAudio's simple API does the blocking itself: pa_simple_write() parks the caller while the
- * server-side buffer is full. On top of that a client ring + feeder thread (TL_AUDIO_RING, on by
- * default) decouples the guest's write cadence from the server-visible call boundary: the Deck's
- * PipeWire-pulse 1.6.8 at clock.quantum 512 splices the stream at every pa_simple_write call, so
- * the guest pushes into the ring and a dedicated feeder drains it in small steady units (see the
- * ring/feeder block below and INVESTIGATION-audio-popping-grunt-2.md). (The Apple and
- * Windows files need those because AudioQueue and waveOut only hand back finished buffers).
+ * server-side buffer is full. (The Apple and Windows files need a client ring because AudioQueue
+ * and waveOut only hand back finished buffers; PulseAudio's blocking write is the pacing here.)
  * The stream is opened at the guest's own rate and channel count -- no upsampling: PipeWire
  * resamples to the sink's rate, so the 24 kHz hack husk-tl-audio.c carries for AudioQueue (which
  * only opens at 44.1/48 kHz) has nothing to fix here -- and with half a second of explicit
  * server-side headroom (pulse_open), so producer jitter drains the buffer nowhere near empty.
  * The headroom's size is env-tunable (the TL_AUDIO_*_FRAMES knobs in pulse_open) and its defaults
- * are quantum-aligned because of a finding: the Deck's PipeWire 1.6.8 at clock.quantum 512 spliced
- * the game's stream ~10/s at frame offsets 0 and 448 (mod 512) while speaker-test recorded clean,
- * and the old tlength of 24000 frames is 448 mod 512 -- exactly the second seam offset. Re-cut to
- * the aligned sizes (tlength 24576 frames, minreq 512) the popping stopped completely on the Deck
- * (user-confirmed, 2026-12-20); handing the whole attr to the server (TL_AUDIO_ATTR_DEFAULT=1) did
- * NOT fix it. The knobs still re-cut tlength/maxlength/prebuf/minreq, so the next variant is a
- * matter of the environment, not a rebuild.
+ * are quantum-aligned: the Deck's PipeWire 1.6.8 at clock.quantum 512 spliced the game's stream
+ * ~10/s at frame offsets 0 and 448 (mod 512) while speaker-test recorded clean, and the old
+ * tlength of 24000 frames is 448 mod 512 -- exactly the second seam offset, so the aligned sizes
+ * (tlength 24576 frames, minreq 512) removed that train. The remaining seams were a 1024-frame
+ * grid (one quantum pair on the Deck): pipewire-pulse's stream_process() drops samples (skips
+ * ahead to the newest data) when the ring holds more than attr.maxlength, and with maxlength ==
+ * tlength the client's data intermittently overshoots tlength at quantum 512 -- that skip is the
+ * audible splice. maxlength now defaults to TWICE tlength (measured: maxlength == tlength gave
+ * 193 seams in 20 s, 2 * tlength gave 2); forcing the graph quantum to 1024 or a 1024-quantum
+ * box (the dev box) never overruns, which is why the defect only showed on the Deck. The knobs
+ * still re-cut tlength/maxlength/prebuf/minreq, so the next variant is a matter of the
+ * environment, not a rebuild.
  *
  * libpulse-simple.so.0 is dlopen'd at install time, never linked: the bookworm compat container
  * that builds the release artifacts has no libpulse-dev, and the flatpak runtime
@@ -105,22 +106,21 @@ static uint32_t tl_attr_frames(const char *name, uint32_t dflt, uint32_t max_fra
 }
 
 /*
- * The ring + feeder (TL_AUDIO_RING, on by default). The Deck's PipeWire-pulse 1.6.8 at
- * clock.quantum 512 splices the stream at the START of every pa_simple_write call: the guest's
- * 1024-frame pump chunk becomes one call, the server services it in two 512-frame units, and the
- * call boundary lands exposed (measured: seams pinned at 0 mod 1024, rising with minreq, split
- * calls at 0 AND 512 mod 1024). The dev box (quantum 1024) never seams. The fix decouples the
- * guest's write cadence from the server-visible call cadence: the guest pushes into a client ring
- * and blocks only when it is full (the pacing), and a dedicated feeder thread drains the ring in
- * small steady units (TL_AUDIO_FEED_CHUNK, default 2048 = two guest chunks) so the call boundary
- * no longer coincides with the guest pump's entry, and the server ring is kept fed ahead of the
- * graph. See INVESTIGATION-audio-popping-grunt-2.md. TL_AUDIO_RING=0 restores the direct write.
+ * The ring + feeder (TL_AUDIO_RING, OFF by default): an experiment from the audio-splice
+ * investigation, kept opt-in. The theory was that pipewire-pulse 1.6.8 at clock.quantum 512
+ * splices at the pa_simple_write call boundary, so a client ring + feeder thread decoupled that
+ * cadence. Measured on the Deck it did NOT remove the seams (the real cause was the overrun skip
+ * at maxlength == tlength, fixed in pulse_open) and with the overrun still present it raised them
+ * (193 vs 75 seams). The code stays for experiments: the guest pushes into a 32768-frame ring and
+ * blocks only when it is full, and the feeder drains it in TL_AUDIO_FEED_CHUNK units (default
+ * 2048). TL_AUDIO_RING=1 turns it on; unset or 0 is the direct write.
  */
 #define TL_RING_FRAMES  32768u        /* frames of headroom: 128 KiB stereo s16le, 0.68 s at 48 kHz */
 #define TL_FEED_IDLE_DFLT 20          /* flush the tail after this much quiet, so short SFX are not clipped */
-/* The idle timeout is env-tunable because it must exceed the guest's write interval (~20.5 ms at 48 kHz:
- * the OpenSL pump pushes 1024 frames per callback) for the feeder to ever accumulate a full chunk --
- * at 20 ms it times out on every single guest write and flushes 1024, so the 2048 default never runs. */
+/* The idle timeout is env-tunable: it is the flush-the-tail window for short SFX (default 20 ms). The
+ * guest pump's 1024-frame cadence (~20.5 ms at 48 kHz) sits right at it, so the feeder's write size
+ * was measured rather than assumed -- on both boxes the default still accumulates 2048-frame chunks
+ * (TL_AUDIO_STATS reports the feeder's frames min..max). */
 static uint32_t tl_feed_idle_ms(void)
 {
     static uint32_t cached = 0;
@@ -158,7 +158,7 @@ static bool tl_ring_on(void)
     static int cached = -1;
     if (cached >= 0) return cached != 0;
     const char *v = getenv("TL_AUDIO_RING");
-    cached = (!v || atoi(v)) ? 1 : 0;
+    cached = (v && atoi(v)) ? 1 : 0;
     return cached != 0;
 }
 
@@ -239,16 +239,21 @@ static bool pulse_open(int rate, int channels)
      * still parks while the buffer is at tlength (the pacing is unchanged), and the
      * half second of headroom absorbs producer jitter up to half a second.
      *
-     * The env knobs re-cut that headroom; their defaults are now quantum-aligned because of a
+     * The env knobs re-cut that headroom; their defaults are quantum-aligned because of a
      * finding, not a hypothesis: the Deck's PipeWire 1.6.8 runs at clock.quantum 512 and spliced
      * the game's stream ~10/s under the old rate/2 defaults, the seams at frame offsets 0 and 448
      * (mod 512) -- and 24000 frames is 448 mod 512, exactly the second seam offset. With aligned
      * sizes (tlength 24576 = 3 * 8192, an exact multiple of every PipeWire quantum power of two up
      * to its 8192 max -- 512: 48, 1024: 24, 2048: 12, 4096: 6, 8192: 3; minreq 512 = one quantum)
-     * the popping stopped completely on the Deck (user-confirmed); TL_AUDIO_ATTR_DEFAULT=1 (the
-     * server's own choice) did not fix it. The defaults are fixed frame counts, not rate-scaled, so
-     * the alignment holds at any rate: tlength = maxlength = 24576 frames (0.512 s at 48 kHz,
-     * 0.557 s at 44.1 kHz), prebuf half of that (12288), minreq 512 frames (10.67 ms at 48 kHz).
+     * that 448-offset train disappeared. The remaining seams were a 1024-frame grid (one quantum
+     * pair on the Deck): pipewire-pulse's stream_process() drops samples (skips ahead to the newest
+     * data) when the ring holds more than attr.maxlength, and with maxlength == tlength the
+     * client's data intermittently overshoots tlength at quantum 512 -- that skip is the audible
+     * splice. maxlength therefore defaults to TWICE tlength (49152 frames = 1.024 s at 48 kHz;
+     * measured 193 seams/20 s at == tlength vs 2 at 2 * tlength), well under the server's own
+     * 4 MB MAXLENGTH clamp. The defaults are fixed frame counts, not rate-scaled, so the
+     * alignment holds at any rate: tlength 24576 frames (0.512 s at 48 kHz, 0.557 s at 44.1 kHz),
+     * maxlength 49152, prebuf half of tlength (12288), minreq 512 frames (10.67 ms at 48 kHz).
      * Bytes = frames * channels * 2; a knob value past 2^28 frames clamps, and bytes are
      * additionally capped so channels cannot overflow uint32 (the game is stereo, so neither cap
      * is reachable in practice).
@@ -258,8 +263,10 @@ static bool pulse_open(int rate, int channels)
     if (max_frames > (1u << 28)) max_frames = 1u << 28;
     uint32_t tlength_frames = 24576;   /* fixed frames, not rate/2: 3 * 8192, aligned to every PipeWire quantum */
     tlength_frames = tl_attr_frames("TL_AUDIO_TLENGTH_FRAMES", tlength_frames, max_frames);
-    /* maxlength defaults to the (possibly overridden) tlength, so one knob moves both. */
-    uint32_t maxlength_frames = tl_attr_frames("TL_AUDIO_MAXLENGTH_FRAMES", tlength_frames, max_frames);
+    /* maxlength defaults to TWICE the (possibly overridden) tlength: pipewire-pulse skips ahead
+     * (drops samples) when the ring holds more than attr.maxlength, and at a 512-frame graph
+     * quantum the client intermittently overshoots tlength itself when maxlength == tlength. */
+    uint32_t maxlength_frames = tl_attr_frames("TL_AUDIO_MAXLENGTH_FRAMES", 2u * tlength_frames, max_frames);
     uint32_t prebuf_frames = tl_attr_frames("TL_AUDIO_PREBUF_FRAMES", tlength_frames / 2u, max_frames);
     uint32_t minreq_frames = tl_attr_frames("TL_AUDIO_MINREQ_FRAMES", 512u, max_frames);  /* one 512-frame quantum */
 
@@ -268,7 +275,7 @@ static bool pulse_open(int rate, int channels)
     const tl_pa_buffer_attr *attr = NULL;
     if (!getenv("TL_AUDIO_ATTR_DEFAULT")) {
         a = (tl_pa_buffer_attr) {
-            maxlength_frames * bytes_per_frame,            /* maxlength: never past the headroom */
+            maxlength_frames * bytes_per_frame,            /* maxlength: hard cap, 2x the headroom so an overshoot never skips */
             tlength_frames * bytes_per_frame,              /* tlength: the write parks while the buffer is at it */
             prebuf_frames * bytes_per_frame,               /* prebuf: playback starts this far in */
             minreq_frames * bytes_per_frame,               /* minreq: the write's wake granularity */
