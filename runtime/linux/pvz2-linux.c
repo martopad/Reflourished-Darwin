@@ -10,11 +10,12 @@
  * is this box's drivers: NVIDIA X11 EGL is the battle-tested path; Mesa is swrast-only;
  * NVIDIA-Wayland-EGL is not bet on -- if it fails, X11 takes over cleanly.
  *
- * The surface is the game's own 1748x804, capped by the screen's own bounds (a 1280x800
- * Deck panel gets a 1280x800 window: min(screen, game size) -- never larger than the
- * screen, never upscaled), and is NEVER resized: the guest reads its size once at start-up
- * and a new size before tl_pvz2_started() crashes it seconds later (GAME-NOTES.md,
- * "Start-up"), so the host holds the size by simply not offering one.
+ * The surface is the game's own 1748x804, capped by the screen's own bounds scaled by
+ * TL_WINDOW_SCALE (default 0.75, the requested 25% reduction for desktop-mode usability: a
+ * 1280x800 Deck panel gets a 960x600 window -- min(screen * scale, game size) -- never
+ * larger than the screen, never upscaled), and is NEVER resized: the guest reads its size
+ * once at start-up and a new size before tl_pvz2_started() crashes it seconds later
+ * (GAME-NOTES.md, "Start-up"), so the host holds the size by simply not offering one.
  * No frame dump here: a window surface replaces the headless pbuffer's dump role -- the
  * window IS the evidence. (linux-driver.c keeps the headless gate.)
  *
@@ -24,6 +25,7 @@
  *   TL_PVZ2_TAP="x,y;drag:x1,y1,x2,y2;wait:N;key:N;escape;press:<chars>;quit"
  *   TL_PVZ2_TAP_DELAY (seconds after the game started, default 3)
  *   TL_WINDOW_DEADLINE (seconds to first frame before falling back to X11, default 240)
+ *   TL_WINDOW_SCALE (display-bounds scale before the min with the game size, default 0.75)
  *   SDL_VIDEODRIVER (respect the user's choice: no backend probing, no fallback)
  *
  * A game controller is a second mouse: the sticks walk a virtual cursor over the
@@ -57,9 +59,15 @@ void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
 
 /* The game's own surface, in pixels: the geometry every touch maps into, the size the
- * window is created at capped by the screen's bounds (see main), and kept at (the header). */
+ * window is created at capped by the screen's bounds times TL_WINDOW_SCALE (see main),
+ * and kept at (the header). */
 #define GAME_W 1748
 #define GAME_H 804
+
+/* The display-bounds scale: the window is min(screen * scale, game size), and 0.75 is the
+ * requested 25% reduction for the Deck's desktop-mode usability (TL_WINDOW_SCALE overrides;
+ * 1.0 is the raw bounds). */
+#define TL_WINDOW_SCALE_DEFAULT 0.75
 
 static atomic_int g_ready, g_failed;      /* the game thread: start returned; ok? */
 static volatile int g_quit;               /* the main thread asks everyone to stop */
@@ -269,7 +277,7 @@ static void *tap_thread(void *arg)
  * gamecontroller subsystem -- g_pad stays NULL and every path below is behind it, so
  * the host runs exactly the code it ran before pads existed. */
 static SDL_GameController *g_pad;
-static int g_win_w = GAME_W, g_win_h = GAME_H;   /* the window's and the surface's size: min(screen, game size), set in main */
+static int g_win_w = GAME_W, g_win_h = GAME_H;   /* the window's and the surface's size: min(screen * scale, game size), set in main */
 static float g_cur_x, g_cur_y;                   /* the virtual cursor; main starts it mid-surface, once the size is known */
 
 #define PAD_DEADZONE 0.2f        /* SDL's axes rest inside ~0.1; 0.2 is drift-free and still responsive */
@@ -460,18 +468,24 @@ int main(int argc, char **argv)
         tl_log_line("linux: the gamecontroller subsystem failed (%s); running without a gamepad", SDL_GetError());
     }
 
-    /* The screen the window will live on, and the size the window is created at: min(screen,
-     * game size). A panel narrower than the game's own 1748x804 -- a 1280x800 Deck -- would
-     * otherwise push the window's edges off it: kwin centers the too-big window, so taps at
+    /* The screen the window will live on, and the size the window is created at:
+     * min(screen * scale, game size). The scale is the requested 25% reduction for the
+     * Deck's desktop-mode usability (TL_WINDOW_SCALE, default 0.75; 1.0 is the raw bounds):
+     * a 1280x800 panel gets 960x600, and a panel narrower than the game's own 1748x804
+     * never pushes the window's edges off it -- kwin centers the too-big window, so taps at
      * window-x 0..233 land beyond the panel and the seed tray is clipped away (the Deck's
-     * dead in-level input). Display 0 is the one SDL_WINDOWPOS_CENTERED centers on, and a
-     * query that fails leaves the bounds at the game's own size: today's behaviour. The
-     * game's pixels stay 1:1 -- never upscaled -- and window == surface == the size cfg
-     * carries below, so touch keeps mapping straight through. */
+     * dead in-level input). Display 0 is the one SDL_WINDOWPOS_CENTERED centers on; a query
+     * that fails leaves the window at the game's own size, and a scale that is not a positive
+     * number falls back to the default. The game's pixels stay 1:1 -- never upscaled -- and
+     * window == surface == the size cfg carries below, so touch keeps mapping straight
+     * through. */
+    double scale = getenv("TL_WINDOW_SCALE") ? atof(getenv("TL_WINDOW_SCALE")) : TL_WINDOW_SCALE_DEFAULT;
+    if (!(scale > 0.0) || !(scale <= 10.0)) scale = TL_WINDOW_SCALE_DEFAULT;   /* unset, garbage, NaN, inf -> the default */
     SDL_Rect bounds = { 0, 0, GAME_W, GAME_H };
-    SDL_GetDisplayBounds(0, &bounds);
-    int win_w = (bounds.w > 0 && bounds.w < GAME_W) ? bounds.w : GAME_W;
-    int win_h = (bounds.h > 0 && bounds.h < GAME_H) ? bounds.h : GAME_H;
+    int have_bounds = SDL_GetDisplayBounds(0, &bounds) == 0;
+    int scaled_w = (int)(bounds.w * scale), scaled_h = (int)(bounds.h * scale);
+    int win_w = (have_bounds && scaled_w > 0 && scaled_w < GAME_W) ? scaled_w : GAME_W;
+    int win_h = (have_bounds && scaled_h > 0 && scaled_h < GAME_H) ? scaled_h : GAME_H;
     g_win_w = win_w; g_win_h = win_h;
     g_cur_x = win_w * 0.5f; g_cur_y = win_h * 0.5f;
 
@@ -499,17 +513,17 @@ int main(int argc, char **argv)
     }
     if (!native) { fprintf(stderr, "linux: the window has no native handle\n"); return 1; }
 
-    /* The geometry the session actually gave the window, the screen's bounds the window was
-     * capped by, and the surface's: a compositor that scales the window (gamescope, Steam's
-     * own scaling) shows up here as a window size that is not the surface's, and a screen
-     * smaller than the game's own size shows up as the window at the screen's bounds -- the
-     * first thing a remote log needs to see when taps land in the wrong place or part of the
-     * UI is clipped away. */
+    /* The geometry the session actually gave the window, the screen's raw bounds the window was
+     * capped by (times the scale, printed alongside it), and the surface's: a compositor that
+     * scales the window (gamescope, Steam's own scaling) shows up here as a window size that is
+     * not the surface's, and a screen smaller than the game's own size shows up as the window at
+     * the scaled bounds -- the first thing a remote log needs to see when taps land in the wrong
+     * place or part of the UI is clipped away. */
     {
         int ww = 0, wh = 0;
         SDL_GetWindowSize(win, &ww, &wh);
-        tl_log_line("linux: window geometry %dx%d (display %dx%d+%d+%d, driver %s) vs surface %dx%d",
-                    ww, wh, bounds.w, bounds.h, bounds.x, bounds.y,
+        tl_log_line("linux: window geometry %dx%d (display %dx%d+%d+%d, scale %.2f, driver %s) vs surface %dx%d",
+                    ww, wh, bounds.w, bounds.h, bounds.x, bounds.y, scale,
                     SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?", win_w, win_h);
     }
 

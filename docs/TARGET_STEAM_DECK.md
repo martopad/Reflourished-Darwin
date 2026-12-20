@@ -115,9 +115,10 @@ advancing), through the same `tl_pvz2_touch` path the mouse uses. A Deck report 
 in-level input is therefore an environment question, not a driver one, and the host now
 logs the three signatures that separate them:
 
-- `linux: window geometry WxH (display DxH+X+Y, driver ...) vs surface WxH` at start-up --
+- `linux: window geometry WxH (display DxH+X+Y, scale S, driver ...) vs surface WxH` at start-up --
   a compositor that scales the window (gamescope, Steam scaling) shows up here, and a screen
-  smaller than the game's own size shows up as the window at the screen's bounds;
+  smaller than the game's own size shows up as the window at the scaled bounds (the display's,
+  times TL_WINDOW_SCALE, default 0.75);
 - `linux: input: mouse down/up at (x,y)` for every press the session hands the host --
   no lines in-level means the events stopped arriving (focus, grab);
 - `linux: input: SDL touch event ... -- unhandled by this host` for touch events on the
