@@ -117,7 +117,17 @@ static uint32_t tl_attr_frames(const char *name, uint32_t dflt, uint32_t max_fra
  * graph. See INVESTIGATION-audio-popping-grunt-2.md. TL_AUDIO_RING=0 restores the direct write.
  */
 #define TL_RING_FRAMES  32768u        /* frames of headroom: 128 KiB stereo s16le, 0.68 s at 48 kHz */
-#define TL_FEED_IDLE_MS 20            /* flush the tail after this much quiet, so short SFX are not clipped */
+#define TL_FEED_IDLE_DFLT 20          /* flush the tail after this much quiet, so short SFX are not clipped */
+/* The idle timeout is env-tunable because it must exceed the guest's write interval (~20.5 ms at 48 kHz:
+ * the OpenSL pump pushes 1024 frames per callback) for the feeder to ever accumulate a full chunk --
+ * at 20 ms it times out on every single guest write and flushes 1024, so the 2048 default never runs. */
+static uint32_t tl_feed_idle_ms(void)
+{
+    static uint32_t cached = 0;
+    if (cached) return cached;
+    cached = tl_attr_frames("TL_AUDIO_FEED_IDLE_MS", TL_FEED_IDLE_DFLT, 10000u);
+    return cached;
+}
 
 static struct {
     pthread_mutex_t mu;
@@ -128,6 +138,8 @@ static struct {
     pthread_t thread;
     bool thread_run, thread_alive, flush_wanted;
     bool failed;                      /* a feeder write died: the guest hook falls back to paced silence */
+    unsigned long fw;                 /* TL_AUDIO_STATS diagnostic: feeder pa_simple_write calls so far */
+    uint32_t fmin, fmax;              /* and the smallest/largest frame count one of them carried */
 } F = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 /* Feeder batch: frames per pa_simple_write the feeder issues. 2048 (two guest chunks) halves the
@@ -156,18 +168,22 @@ static void *pulse_feeder(void *arg)
     int16_t *tmp = NULL;
     size_t tmp_cap = 0;
     const uint32_t chunk = tl_feed_chunk();
+    const uint32_t idle_ms = tl_feed_idle_ms();
     while (F.thread_run) {
         pthread_mutex_lock(&F.mu);
         while (F.thread_run && F.count < chunk && !F.flush_wanted) {
             struct timespec dl;
             clock_gettime(CLOCK_MONOTONIC, &dl);
-            dl.tv_nsec += (long)TL_FEED_IDLE_MS * 1000000L;
+            dl.tv_nsec += (long)idle_ms * 1000000L;
             if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
             if (pthread_cond_timedwait(&F.cv, &F.mu, &dl) == ETIMEDOUT && F.count > 0) break; /* idle flush */
         }
         if (!F.thread_run) { pthread_mutex_unlock(&F.mu); break; }
         size_t n = F.count < chunk ? F.count : chunk;
         if (n == 0) { F.flush_wanted = false; pthread_cond_broadcast(&F.cv); pthread_mutex_unlock(&F.mu); continue; }
+        F.fw++;
+        if ((uint32_t)n < F.fmin) F.fmin = (uint32_t)n;
+        if ((uint32_t)n > F.fmax) F.fmax = (uint32_t)n;
         size_t ch = (size_t)F.channels;
         if (tmp_cap < n * ch) { free(tmp); tmp = malloc(n * ch * sizeof(int16_t)); tmp_cap = n * ch; }
         for (size_t i = 0; i < n; i++) {
@@ -291,12 +307,13 @@ static bool pulse_open(int rate, int channels)
         free(F.ring);
         F.ring = calloc((size_t)TL_RING_FRAMES * (size_t)channels, sizeof(int16_t));
         F.channels = channels; F.head = F.count = 0; F.failed = false; F.flush_wanted = false;
+        F.fw = 0; F.fmin = UINT32_MAX; F.fmax = 0;
         if (F.ring) {
             F.thread_run = true;
             if (pthread_create(&F.thread, NULL, pulse_feeder, NULL) == 0) {
                 F.thread_alive = true;
-                tl_log_line("audio: pulse: ring feeder started (%u frames, feed chunk %u, idle %d ms)",
-                            TL_RING_FRAMES, tl_feed_chunk(), TL_FEED_IDLE_MS);
+                tl_log_line("audio: pulse: ring feeder started (%u frames, feed chunk %u, idle %u ms)",
+                            TL_RING_FRAMES, tl_feed_chunk(), tl_feed_idle_ms());
             } else {
                 F.thread_run = false;
                 tl_log_line("audio: pulse: ring feeder failed to start; falling back to direct write");
@@ -392,8 +409,12 @@ static void pulse_stats(int frames, int channels, int rate)
     char lat[24];
     if (have_lat) snprintf(lat, sizeof(lat), "%llu usec", (unsigned long long)usec);
     else snprintf(lat, sizeof(lat), "n/a");
-    tl_log_line("audio stats: %ld writes, %d thread(s) %s, frames %d..%d, %d Hz, latency %s",
-                ST.total, ST.n, who, ST.lo == INT_MAX ? 0 : ST.lo, ST.hi, rate, lat);
+    unsigned long fw = 0; uint32_t fmin = 0, fmax = 0;
+    pthread_mutex_lock(&F.mu);
+    fw = F.fw; fmin = F.fmin == UINT32_MAX ? 0 : F.fmin; fmax = F.fmax;
+    pthread_mutex_unlock(&F.mu);
+    tl_log_line("audio stats: %ld writes, %d thread(s) %s, frames %d..%d, %d Hz, latency %s, feeder %lu writes frames %u..%u",
+                ST.total, ST.n, who, ST.lo == INT_MAX ? 0 : ST.lo, ST.hi, rate, lat, fw, fmin, fmax);
 }
 
 /*
