@@ -11,9 +11,9 @@
  * NVIDIA-Wayland-EGL is not bet on -- if it fails, X11 takes over cleanly.
  *
  * The surface is the game's own 1748x804, capped by the screen's own bounds scaled by
- * TL_WINDOW_SCALE (default 0.75, the requested 25% reduction for desktop-mode usability: a
- * 1280x800 Deck panel gets a 960x600 window -- min(screen * scale, game size) -- never
- * larger than the screen, never upscaled), and is NEVER resized: the guest reads its size
+ * TL_WINDOW_SCALE (default 1.0: the window is min(screen * scale, game size) -- a 1280x800
+ * Deck panel gets the full 1280x800 window, matching the screen/viewport -- never larger
+ * than the screen, never upscaled), and is NEVER resized: the guest reads its size
  * once at start-up and a new size before tl_pvz2_started() crashes it seconds later
  * (GAME-NOTES.md, "Start-up"), so the host holds the size by simply not offering one.
  * No frame dump here: a window surface replaces the headless pbuffer's dump role -- the
@@ -25,7 +25,7 @@
  *   TL_PVZ2_TAP="x,y;drag:x1,y1,x2,y2;wait:N;key:N;escape;press:<chars>;quit"
  *   TL_PVZ2_TAP_DELAY (seconds after the game started, default 3)
  *   TL_WINDOW_DEADLINE (seconds to first frame before falling back to X11, default 240)
- *   TL_WINDOW_SCALE (display-bounds scale before the min with the game size, default 0.75)
+ *   TL_WINDOW_SCALE (display-bounds scale before the min with the game size, default 1.0)
  *   SDL_VIDEODRIVER (respect the user's choice: no backend probing, no fallback)
  *
  * A game controller is a second mouse: the sticks walk a virtual cursor over the
@@ -64,10 +64,11 @@ void tl_set_data_dir(const char *dir);
 #define GAME_W 1748
 #define GAME_H 804
 
-/* The display-bounds scale: the window is min(screen * scale, game size), and 0.75 is the
- * requested 25% reduction for the Deck's desktop-mode usability (TL_WINDOW_SCALE overrides;
- * 1.0 is the raw bounds). */
-#define TL_WINDOW_SCALE_DEFAULT 0.75
+/* The display-bounds scale: the window is min(screen * scale, game size), and the default 1.0
+ * is the raw bounds -- the window matches the Deck's screen/viewport in both gaming mode
+ * (1280x800) and desktop mode (the desktop's scaled logical bounds). TL_WINDOW_SCALE overrides
+ * (0.75, the old 25% desktop-mode reduction, remains available as an env knob). */
+#define TL_WINDOW_SCALE_DEFAULT 1.0
 
 static atomic_int g_ready, g_failed;      /* the game thread: start returned; ok? */
 static volatile int g_quit;               /* the main thread asks everyone to stop */
@@ -469,9 +470,11 @@ int main(int argc, char **argv)
     }
 
     /* The screen the window will live on, and the size the window is created at:
-     * min(screen * scale, game size). The scale is the requested 25% reduction for the
-     * Deck's desktop-mode usability (TL_WINDOW_SCALE, default 0.75; 1.0 is the raw bounds):
-     * a 1280x800 panel gets 960x600, and a panel narrower than the game's own 1748x804
+     * min(screen * scale, game size). The scale defaults to 1.0 (the raw bounds, so the
+     * window matches the Deck's screen/viewport: 1280x800 in gaming mode, the desktop's
+     * scaled logical bounds in desktop mode; TL_WINDOW_SCALE=0.75 restores the old 25%
+     * reduction): a 1280x800 panel gets the full 1280x800, and a panel narrower than the
+     * game's own 1748x804
      * never pushes the window's edges off it -- kwin centers the too-big window, so taps at
      * window-x 0..233 land beyond the panel and the seed tray is clipped away (the Deck's
      * dead in-level input). Display 0 is the one SDL_WINDOWPOS_CENTERED centers on; a query
