@@ -14,6 +14,14 @@
  * resamples to the sink's rate, so the 24 kHz hack husk-tl-audio.c carries for AudioQueue (which
  * only opens at 44.1/48 kHz) has nothing to fix here -- and with half a second of explicit
  * server-side headroom (pulse_open), so producer jitter drains the buffer nowhere near empty.
+ * The headroom's size is env-tunable (the TL_AUDIO_*_FRAMES knobs in pulse_open) for the Deck
+ * splice investigation: the Deck's PipeWire 1.6.8 at clock.quantum 512 splices the game's stream
+ * ~10/s at frame offsets 0 and 448 (mod 512) while speaker-test records clean, and the default
+ * tlength of 24000 frames is 448 mod 512 -- exactly the second seam offset -- so the hypothesis
+ * under test is that the attr sizes and the Deck's quantum interact badly. The knobs re-cut
+ * tlength/maxlength/prebuf/minreq (TL_AUDIO_ATTR_DEFAULT=1 hands the whole attr to the server)
+ * so a Deck run can test variants without a rebuild; the defaults reproduce the bytes this file
+ * has always asked for.
  *
  * libpulse-simple.so.0 is dlopen'd at install time, never linked: the bookworm compat container
  * that builds the release artifacts has no libpulse-dev, and the flatpak runtime
@@ -77,6 +85,19 @@ static void pace_silence(int frames, int rate)
     nanosleep(&ts, NULL);
 }
 
+/* One env knob's worth of frames: a positive int, else the default. Garbage falls back, never
+ * fails open; values past max_frames clamp so frames * channels * 2 stays sane in uint32. */
+static uint32_t tl_attr_frames(const char *name, uint32_t dflt, uint32_t max_frames)
+{
+    const char *v = getenv(name);
+    if (!v) return dflt;
+    char *end = NULL;
+    long n = strtol(v, &end, 10);
+    if (end == v || *end != '\0' || n <= 0) return dflt;
+    if ((uint64_t)n > max_frames) return max_frames;
+    return (uint32_t)n;
+}
+
 static bool pulse_open(int rate, int channels)
 {
     const tl_pa_sample_spec ss = { TL_PA_SAMPLE_S16LE, (uint32_t)rate, (uint8_t)channels };
@@ -90,23 +111,56 @@ static bool pulse_open(int rate, int channels)
      * Explicit attributes are the one thing both servers honour as written: the write
      * still parks while the buffer is at tlength (the pacing is unchanged), and the
      * half second of headroom absorbs producer jitter up to half a second.
+     *
+     * The env knobs re-cut that headroom for the Deck splice investigation, whose hypothesis
+     * is quantum alignment: the Deck's PipeWire 1.6.8 runs at clock.quantum 512 and splices
+     * the game's stream ~10/s, the seams at frame offsets 0 and 448 (mod 512) -- and the
+     * default tlength of 24000 frames is 448 mod 512, exactly the second seam offset. If the
+     * attr sizes and the Deck's quantum interact badly, a quantum-aligned variant (24576 =
+     * 48 * 512 frames) or the server's own choice (TL_AUDIO_ATTR_DEFAULT=1) changes the
+     * answer, and the knobs make those runs a matter of the environment, not a rebuild.
+     * The defaults reproduce the bytes this file has always asked for at any rate/channels:
+     * tlength = maxlength = rate/2 frames (0.5 s), prebuf half of that (a quarter second),
+     * minreq rate/100 frames (10 ms). Bytes = frames * channels * 2; a knob value past
+     * 2^28 frames clamps, and bytes are additionally capped so channels cannot overflow
+     * uint32 (the game is stereo, so neither cap is reachable in practice).
      */
-    const uint32_t tlength = (uint32_t)rate * (uint32_t)channels;   /* 0.5 s: rate/2 frames * ch * 2 bytes */
-    const tl_pa_buffer_attr attr = {
-        tlength,                                        /* maxlength: never past the headroom */
-        tlength,                                        /* tlength: the write parks while the buffer is at it */
-        tlength / 2,                                    /* prebuf: a quarter second in, playback starts */
-        (uint32_t)(rate / 100) * (uint32_t)channels * 2u,   /* minreq: 10 ms, the write's wake granularity */
-        0                                               /* fragsize: playback does not fragment */
-    };
+    const uint32_t bytes_per_frame = (uint32_t)channels * 2u;
+    uint32_t max_frames = UINT32_MAX / bytes_per_frame;   /* the byte cap; 2^28 the sanity cap */
+    if (max_frames > (1u << 28)) max_frames = 1u << 28;
+    uint32_t tlength_frames = (uint32_t)rate / 2u;
+    tlength_frames = tl_attr_frames("TL_AUDIO_TLENGTH_FRAMES", tlength_frames, max_frames);
+    /* maxlength defaults to the (possibly overridden) tlength, so one knob moves both. */
+    uint32_t maxlength_frames = tl_attr_frames("TL_AUDIO_MAXLENGTH_FRAMES", tlength_frames, max_frames);
+    uint32_t prebuf_frames = tl_attr_frames("TL_AUDIO_PREBUF_FRAMES", tlength_frames / 2u, max_frames);
+    uint32_t minreq_frames = tl_attr_frames("TL_AUDIO_MINREQ_FRAMES", (uint32_t)rate / 100u, max_frames);
+
     int err = 0;
-    P.s = P.pa_new(NULL, "PvZ2 Reflourished", TL_PA_STREAM_PLAYBACK, NULL, "PvZ2", &ss, NULL, &attr, &err);
+    tl_pa_buffer_attr a;
+    const tl_pa_buffer_attr *attr = NULL;
+    if (!getenv("TL_AUDIO_ATTR_DEFAULT")) {
+        a = (tl_pa_buffer_attr) {
+            maxlength_frames * bytes_per_frame,            /* maxlength: never past the headroom */
+            tlength_frames * bytes_per_frame,              /* tlength: the write parks while the buffer is at it */
+            prebuf_frames * bytes_per_frame,               /* prebuf: playback starts this far in */
+            minreq_frames * bytes_per_frame,               /* minreq: the write's wake granularity */
+            0                                              /* fragsize: playback does not fragment */
+        };
+        attr = &a;
+    }
+    P.s = P.pa_new(NULL, "PvZ2 Reflourished", TL_PA_STREAM_PLAYBACK, NULL, "PvZ2", &ss, NULL, attr, &err);
     if (!P.s) {
         tl_log_line("audio: pulse: no output (%s); the game runs on paced silence",
                     P.pa_strerror && err ? P.pa_strerror(err) : "unknown");
         return false;
     }
-    tl_log_line("audio: pulse: output open, %d Hz, %d channel(s)", rate, channels);
+    /* The prefix is what the dev-box gates grep for; the attr tail is what proves on the
+     * Deck's log which variant ran. */
+    if (attr)
+        tl_log_line("audio: pulse: output open, %d Hz, %d channel(s), attr tlength %u maxlength %u prebuf %u minreq %u frames",
+                    rate, channels, tlength_frames, maxlength_frames, prebuf_frames, minreq_frames);
+    else
+        tl_log_line("audio: pulse: output open, %d Hz, %d channel(s), attr server-default", rate, channels);
     return true;
 }
 
