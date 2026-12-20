@@ -10,9 +10,11 @@
  * is this box's drivers: NVIDIA X11 EGL is the battle-tested path; Mesa is swrast-only;
  * NVIDIA-Wayland-EGL is not bet on -- if it fails, X11 takes over cleanly.
  *
- * The surface is the game's own 1748x804 and is NEVER resized: the guest reads its size
- * once at start-up and a new size before tl_pvz2_started() crashes it seconds later
- * (GAME-NOTES.md, "Start-up"), so the host holds the size by simply not offering one.
+ * The surface is the game's own 1748x804, capped by the screen's own bounds (a 1280x800
+ * Deck panel gets a 1280x800 window: min(screen, game size) -- never larger than the
+ * screen, never upscaled), and is NEVER resized: the guest reads its size once at start-up
+ * and a new size before tl_pvz2_started() crashes it seconds later (GAME-NOTES.md,
+ * "Start-up"), so the host holds the size by simply not offering one.
  * No frame dump here: a window surface replaces the headless pbuffer's dump role -- the
  * window IS the evidence. (linux-driver.c keeps the headless gate.)
  *
@@ -54,8 +56,8 @@
 void tl_log_line(const char *fmt, ...);
 void tl_set_data_dir(const char *dir);
 
-/* The game's own surface, in pixels: the geometry every touch maps into and the size
- * the window is created at (and kept at -- see the header). */
+/* The game's own surface, in pixels: the geometry every touch maps into, the size the
+ * window is created at capped by the screen's bounds (see main), and kept at (the header). */
 #define GAME_W 1748
 #define GAME_H 804
 
@@ -267,7 +269,8 @@ static void *tap_thread(void *arg)
  * gamecontroller subsystem -- g_pad stays NULL and every path below is behind it, so
  * the host runs exactly the code it ran before pads existed. */
 static SDL_GameController *g_pad;
-static float g_cur_x = GAME_W * 0.5f, g_cur_y = GAME_H * 0.5f;   /* the virtual cursor, mid-surface at start */
+static int g_win_w = GAME_W, g_win_h = GAME_H;   /* the window's and the surface's size: min(screen, game size), set in main */
+static float g_cur_x, g_cur_y;                   /* the virtual cursor; main starts it mid-surface, once the size is known */
 
 #define PAD_DEADZONE 0.2f        /* SDL's axes rest inside ~0.1; 0.2 is drift-free and still responsive */
 #define PAD_SPEED 1100.0f        /* px/s at full deflection: the 1748-wide surface crosses in ~1.6 s */
@@ -321,8 +324,8 @@ static void pad_tick(float dt)
     if (vx != 0.0f || vy != 0.0f) {
         g_cur_x += vx * PAD_SPEED * dt;
         g_cur_y += vy * PAD_SPEED * dt;
-        if (g_cur_x < 0.0f) g_cur_x = 0.0f; if (g_cur_x > GAME_W - 1.0f) g_cur_x = GAME_W - 1.0f;
-        if (g_cur_y < 0.0f) g_cur_y = 0.0f; if (g_cur_y > GAME_H - 1.0f) g_cur_y = GAME_H - 1.0f;
+        if (g_cur_x < 0.0f) g_cur_x = 0.0f; if (g_cur_x > g_win_w - 1.0f) g_cur_x = g_win_w - 1.0f;
+        if (g_cur_y < 0.0f) g_cur_y = 0.0f; if (g_cur_y > g_win_h - 1.0f) g_cur_y = g_win_h - 1.0f;
         tl_pvz2_touch(1, 1, g_cur_x, g_cur_y);
     }
     /* SDL2's triggers are axes resting at -1 and pressed at +1 (SDL3 turned them
@@ -406,7 +409,7 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) sigaction(faults[i], &sa, NULL);
     tl_set_data_dir(data);
     tl_jni_set_trace(getenv("TL_JNI_TRACE") ? atoi(getenv("TL_JNI_TRACE")) : 1);
-    tl_log_line("linux: window host: apk=%s data=%s (surface %dx%d, never resized)", apk, data, GAME_W, GAME_H);
+    tl_log_line("linux: window host: apk=%s data=%s (surface up to %dx%d, clamped to the screen, never resized)", apk, data, GAME_W, GAME_H);
 
     /* The game's data (1.3 GB of OBB) on first launch: downloaded and checked before
      * anything starts, so a slim install never boots into a game without its assets. */
@@ -457,9 +460,24 @@ int main(int argc, char **argv)
         tl_log_line("linux: the gamecontroller subsystem failed (%s); running without a gamepad", SDL_GetError());
     }
 
+    /* The screen the window will live on, and the size the window is created at: min(screen,
+     * game size). A panel narrower than the game's own 1748x804 -- a 1280x800 Deck -- would
+     * otherwise push the window's edges off it: kwin centers the too-big window, so taps at
+     * window-x 0..233 land beyond the panel and the seed tray is clipped away (the Deck's
+     * dead in-level input). Display 0 is the one SDL_WINDOWPOS_CENTERED centers on, and a
+     * query that fails leaves the bounds at the game's own size: today's behaviour. The
+     * game's pixels stay 1:1 -- never upscaled -- and window == surface == the size cfg
+     * carries below, so touch keeps mapping straight through. */
+    SDL_Rect bounds = { 0, 0, GAME_W, GAME_H };
+    SDL_GetDisplayBounds(0, &bounds);
+    int win_w = (bounds.w > 0 && bounds.w < GAME_W) ? bounds.w : GAME_W;
+    int win_h = (bounds.h > 0 && bounds.h < GAME_H) ? bounds.h : GAME_H;
+    g_win_w = win_w; g_win_h = win_h;
+    g_cur_x = win_w * 0.5f; g_cur_y = win_h * 0.5f;
+
     SDL_Window *win = SDL_CreateWindow("PvZ2 Reflourished (Linux x64)",
                                        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                       GAME_W, GAME_H, SDL_WINDOW_SHOWN);
+                                       win_w, win_h, SDL_WINDOW_SHOWN);
     if (!win) { fprintf(stderr, "linux: no window: %s\n", SDL_GetError()); return 1; }
 
     /* The native handle the EGL layer presents into: Wayland's wl_egl_window, X11's
@@ -470,7 +488,7 @@ int main(int argc, char **argv)
     void *native = NULL;
     if (!SDL_GetWindowWMInfo(win, &wm)) { fprintf(stderr, "linux: no WM info: %s\n", SDL_GetError()); return 1; }
     if (is_wayland && wm.subsystem == SDL_SYSWM_WAYLAND) {
-        native = wl_egl_window_create(wm.info.wl.surface, GAME_W, GAME_H);
+        native = wl_egl_window_create(wm.info.wl.surface, win_w, win_h);
         tl_egl_set_window_platform(wm.info.wl.display);
         tl_log_line("linux: window is Wayland (wl_display %p, native %p)", (void *)wm.info.wl.display, native);
     } else {
@@ -481,23 +499,26 @@ int main(int argc, char **argv)
     }
     if (!native) { fprintf(stderr, "linux: the window has no native handle\n"); return 1; }
 
-    /* The geometry the session actually gave the window, next to the surface's: a
-     * compositor that scales the window (gamescope, Steam's own scaling) shows up
-     * here as a window size that is not the surface's, which is the first thing a
-     * remote log needs to see when taps land in the wrong place. */
+    /* The geometry the session actually gave the window, the screen's bounds the window was
+     * capped by, and the surface's: a compositor that scales the window (gamescope, Steam's
+     * own scaling) shows up here as a window size that is not the surface's, and a screen
+     * smaller than the game's own size shows up as the window at the screen's bounds -- the
+     * first thing a remote log needs to see when taps land in the wrong place or part of the
+     * UI is clipped away. */
     {
         int ww = 0, wh = 0;
         SDL_GetWindowSize(win, &ww, &wh);
-        tl_log_line("linux: window geometry %dx%d (driver %s) vs surface %dx%d",
-                    ww, wh, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?", GAME_W, GAME_H);
+        tl_log_line("linux: window geometry %dx%d (display %dx%d+%d+%d, driver %s) vs surface %dx%d",
+                    ww, wh, bounds.w, bounds.h, bounds.x, bounds.y,
+                    SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?", win_w, win_h);
     }
 
     tl_ga_config cfg = {
         .apk_path = apk,
         .data_dir = data,
         .package_name = "com.ea.game.pvz2_rfl",
-        .width = GAME_W,
-        .height = GAME_H,
+        .width = win_w,
+        .height = win_h,
         .metal_layer = native,            /* the window surface: what tl_nwindow_get returns */
         .angle_egl = "libEGL.so.1",       /* the system EGL: NVIDIA here, the window's own platform */
         .angle_gles = "libGLESv2.so.2",
