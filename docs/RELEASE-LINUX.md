@@ -67,6 +67,10 @@ tree pass `RFL_OUT=out/linux` explicitly):
         localhost/pvz2-compat-bookworm:1 bash scripts/package-appimage.sh "$PWD/out/linux-old"
     RFL_OUT=$PWD/out/linux-old scripts/package-flatpak.sh out/linux-old
 
+Every script coerces `RFL_OUT` to an absolute path at entry — a relative value once
+resolved against the compat container's cwd and wrote a stray `runtime/linux/out/`
+while the gates checked the real tree.
+
 The AppImage step runs **inside the compat container** on purpose: `package-appimage.sh`
 takes `libSDL2-2.0.so.0` from the system (via `pkg-config`'s libdir), and the
 build machine's own SDL2 carries that machine's glibc ceiling, not the floor's.
@@ -158,10 +162,9 @@ transient `.lock` are excluded from the delete), rewrites
 `flatpak-remote.flatpakrepo` + `rfl-pubkey.asc`, commits and
 pushes. Pages serves the new summary as it lands; installed players pick the
 new commit up with `flatpak --user update`. The script re-cuts the bundle in
-`RFL_OUT` on its way (a fresh export, new bytes), so `SHA256SUMS` from
-`release-linux.sh` is stale the moment it runs: regenerate the sums after
-this script and before uploading the artifacts to the GitHub release, or the
-release checksums fail against the very bundle the remote serves. The key
+`RFL_OUT` on its way (a fresh export, new bytes) and regenerates `SHA256SUMS`
+right after it, so the sums always describe the final artifacts — upload them
+as they are; they no longer go stale the moment this script runs. The key
 defaults to the one named "Reflourished Linux Flatpak Remote" in the local
 keyring (`RFL_FP_REMOTE_KEY`
 overrides); a public-only keyring is refused up front, because signing needs

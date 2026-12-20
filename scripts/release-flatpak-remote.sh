@@ -19,7 +19,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
 [ "$#" = 1 ] || { echo "usage: $0 <checkout-dir>" >&2; exit 2; }
 CHECKOUT="$1"
+# RFL_OUT must be absolute before it is used (a relative value resolves against
+# whatever cwd the script ran from — see release-linux.sh's note).
+if [ -n "${RFL_OUT:-}" ]; then
+    RFL_OUT="$(realpath -m "$RFL_OUT")"
+    export RFL_OUT
+fi
 OUT="${RFL_OUT:-$ROOT/out/linux-old}"
+NAME="PvZ2-Reflourished-${GAME_VERSION}-Linux-x64"
 WORK="${RFL_FP_REMOTE_WORK:-$ROOT/out/flatpak-remote}"
 URL="${RFL_FP_REMOTE_URL:-https://martopad.github.io/flatpak-remote/}"
 KEY="${RFL_FP_REMOTE_KEY:-$(gpg --list-keys --with-colons "Reflourished Linux Flatpak Remote" 2>/dev/null | awk -F: '/^pub/{print $5; exit}')}"
@@ -34,6 +41,20 @@ gpg --list-secret-keys "$KEY" >/dev/null 2>&1 \
 #    unsigned commits, so the commit and the summary must both carry the signature.
 RFL_OUT="$OUT" RFL_FP_BUILD="$WORK/build" RFL_FP_REPO="$WORK/repo" RFL_FP_GPG_SIGN="$KEY" \
     "$ROOT/scripts/package-flatpak.sh" "$OUT"
+
+# The re-cut above replaced the .flatpak that release-linux.sh's SHA256SUMS describes,
+# so regenerate the sums right here — same files, same order, same format as
+# release-linux.sh — and they describe the final artifacts whenever the release is
+# uploaded. Siblings that are not there (a flatpak-only run against a bare compat
+# tree) are left out rather than failing the run.
+SUMFILES=()
+for f in "$NAME.tar.gz" "$NAME-x86_64.AppImage" "$NAME.flatpak"; do
+    if [ -f "$OUT/$f" ]; then SUMFILES+=("$f"); fi
+done
+if [ "${#SUMFILES[@]}" -gt 0 ]; then
+    ( cd "$OUT" && sha256sum "${SUMFILES[@]}" > SHA256SUMS )
+    echo "release-flatpak-remote: SHA256SUMS regenerated in $OUT (${#SUMFILES[@]} artifacts)"
+fi
 
 # 2. Sign the summary. Static deltas on: the remote serves plain HTTP, and deltas are
 #    what make updates small. summary.sig must exist — an unsigned push would make

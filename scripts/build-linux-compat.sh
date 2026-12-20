@@ -8,6 +8,13 @@
 #   scripts/build-linux-compat.sh --fresh   drop obj/, scarletnx/ and the binaries first
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# RFL_OUT must be absolute: the container runs with -w runtime/linux, so a relative
+# value resolves against that cwd, not this script's. realpath -m because the
+# directory may not exist yet.
+if [ -n "${RFL_OUT:-}" ]; then
+    RFL_OUT="$(realpath -m "$RFL_OUT")"
+    export RFL_OUT
+fi
 OUT="${RFL_OUT:-$ROOT/out/linux-old}"
 IMAGE="${RFL_COMPAT_IMAGE:-localhost/pvz2-compat-bookworm:1}"
 CF="$ROOT/runtime/linux/compat/bookworm.Containerfile"

@@ -11,6 +11,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
 OUT="$1"; mkdir -p "$OUT"
+# RFL_OUT must be absolute before it is used (this script runs inside the compat
+# container, whose cwd is the repo root — see release-linux.sh's note).
+if [ -n "${RFL_OUT:-}" ]; then
+    RFL_OUT="$(realpath -m "$RFL_OUT")"
+    export RFL_OUT
+fi
 COMPAT="${RFL_OUT:-$ROOT/out/linux-old}"
 TOOL="$COMPAT/tools/appimagetool-x86_64.AppImage"
 if [ ! -x "$TOOL" ]; then

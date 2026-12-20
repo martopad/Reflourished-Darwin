@@ -23,6 +23,15 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
+# RFL_OUT must be absolute before anything consumes it: the compat build and the
+# AppImage step run in a container with its own cwd, and a relative value resolved
+# there once wrote a stray runtime/linux/out/ while the gates here checked stale
+# binaries. realpath -m because the directory may not exist yet.
+if [ -n "${RFL_OUT:-}" ]; then
+    RFL_OUT="$(realpath -m "$RFL_OUT")"
+    export RFL_OUT
+    echo "release: RFL_OUT=$RFL_OUT (absolute)"
+fi
 OUT="${RFL_OUT:-$ROOT/out/linux-old}"
 NAME="PvZ2-Reflourished-${GAME_VERSION}-Linux-x64"
 IMG="${RFL_COMPAT_IMAGE:-localhost/pvz2-compat-bookworm:1}"

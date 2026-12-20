@@ -8,6 +8,12 @@ set -euo pipefail
 [ "$#" = 1 ] || { echo "usage: $0 <out-dir>" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
+# RFL_OUT must be absolute before it is used: a relative value resolves against
+# whatever cwd the packager happens to run from, not the release tree.
+if [ -n "${RFL_OUT:-}" ]; then
+    RFL_OUT="$(realpath -m "$RFL_OUT")"
+    export RFL_OUT
+fi
 OUT="${RFL_OUT:-$ROOT/out/linux-old}"
 BIN="$OUT/rfl-linux-window"
 [ -f "$BIN" ] || { echo "no binary: build first (runtime/linux/build-linux.sh window)" >&2; exit 2; }

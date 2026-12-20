@@ -12,6 +12,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/app-version.sh"
 OUT="$1"; mkdir -p "$OUT"
 SRC="$ROOT/flatpak/_src"
+# RFL_OUT must be absolute before it is used (a relative value once resolved inside
+# a container's cwd and wrote a stray tree — see release-linux.sh's note).
+if [ -n "${RFL_OUT:-}" ]; then
+    RFL_OUT="$(realpath -m "$RFL_OUT")"
+    export RFL_OUT
+fi
 COMPAT="${RFL_OUT:-$ROOT/out/linux-old}"
 rm -rf "$SRC"
 mkdir -p "$SRC"
