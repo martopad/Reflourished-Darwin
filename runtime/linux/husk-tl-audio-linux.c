@@ -18,14 +18,19 @@
  * are quantum-aligned: the Deck's PipeWire 1.6.8 at clock.quantum 512 spliced the game's stream
  * ~10/s at frame offsets 0 and 448 (mod 512) while speaker-test recorded clean, and the old
  * tlength of 24000 frames is 448 mod 512 -- exactly the second seam offset, so the aligned sizes
- * (tlength 24576 frames, minreq 512) removed that train. The remaining seams were a 1024-frame
- * grid (one quantum pair on the Deck): pipewire-pulse's stream_process() drops samples (skips
- * ahead to the newest data) when the ring holds more than attr.maxlength, and with maxlength ==
- * tlength the client's data intermittently overshoots tlength at quantum 512 -- that skip is the
- * audible splice. maxlength now defaults to TWICE tlength (measured: maxlength == tlength gave
- * 193 seams in 20 s, 2 * tlength gave 2); forcing the graph quantum to 1024 or a 1024-quantum
- * box (the dev box) never overruns, which is why the defect only showed on the Deck. The knobs
- * still re-cut tlength/maxlength/prebuf/minreq, so the next variant is a matter of the
+ * (tlength 24576 frames, minreq 512) removed that train. The remaining 1024-frame seam train was
+ * a race on the guest-side buffer, not a Pulse splice: Wwise's mixer thread rewrites an already
+ * enqueued OpenSL buffer asynchronously (on the Deck its late slot, every fourth write, is
+ * overwritten just as the pump reaches it), while pa_simple_write() waits for writable space
+ * BEFORE copying from the caller's pointer. A copy that landed before the overwrite sent the
+ * stale stream (the natural-order seam train); one after it sent the fresh stream (smooth).
+ * TL_AUDIO_DUMP's unbuffered fwrite had only masked the race by yielding the CPU often enough,
+ * and an immediate snapshot froze the stale side. pulse_write() now parks briefly (default 1 ms,
+ * TL_AUDIO_WRITE_DELAY_US; 0 disables for diagnostics) so the mixer finishes that write, then
+ * always hands an immutable private copy to the dump, trace, ring and pa_simple_write(). The
+ * maxlength default is still TWICE tlength as defensive headroom for pipewire-pulse's ring
+ * clamp; with the snapshot fix the old maxlength == tlength is also clean on the Deck. The
+ * TL_AUDIO_*_FRAMES knobs still re-cut the buffer attrs, so the next variant is a matter of the
  * environment, not a rebuild.
  *
  * libpulse-simple.so.0 is dlopen'd at install time, never linked: the bookworm compat container
@@ -41,6 +46,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -442,11 +448,108 @@ static int tl_write_chunk(void)
     return cached;
 }
 
+/*
+ * TL_AUDIO_DUMP=<path>: write every guest-side write's samples (interleaved s16le, exactly what
+ * pulse_write receives from the OpenSL pump) to <path>, unbuffered so a killed run loses nothing.
+ * The capture answers one question in the Deck splice investigation: are the seam samples already
+ * in what the GAME produced, or only after libpulse/pipewire-pulse/the sink touched them? Paired
+ * with a sink-monitor capture of the same run, the two files settle which side of the client
+ * boundary the splice lives on. Off (one getenv) unless the knob is set; diagnostic only.
+ */
+static FILE *tl_dump_file(void)
+{
+    static FILE *fp;
+    static int tried;
+    if (tried) return fp;
+    tried = 1;
+    const char *path = getenv("TL_AUDIO_DUMP");
+    if (!path || !*path) return NULL;
+    fp = fopen(path, "wb");
+    if (!fp) { tl_log_line("audio: pcm dump: cannot open %s (%s)", path, strerror(errno)); return NULL; }
+    setvbuf(fp, NULL, _IONBF, 0);
+    tl_log_line("audio: pcm dump -> %s (guest-side samples as pulse_write receives them)", path);
+    return fp;
+}
+
+/* TL_AUDIO_TRACE=<path>: diagnostic hash/pointer trace of each guest->PulseAudio write and OpenSL
+ * queue event, to see whether the buffer the dump sees is the same content pa_simple_write sends.
+ * Writes to its own 4 KB-buffered file (not the flushed game log), so the trace barely perturbs
+ * timing; silent chunks (all zero) are skipped. Off unless the knob is set; diagnostic only. */
+static FILE *tl_trace_fp; static int tl_trace_tried;
+int tl_audio_trace_on(void)
+{
+    if (!tl_trace_tried) {
+        tl_trace_tried = 1;
+        const char *path = getenv("TL_AUDIO_TRACE");
+        if (path && *path) tl_trace_fp = fopen(path, "wb");
+        if (tl_trace_fp) setvbuf(tl_trace_fp, NULL, _IOFBF, 4096);
+    }
+    return tl_trace_fp != NULL;
+}
+void tl_audio_trace(const char *fmt, ...)
+{
+    if (!tl_trace_fp) return;
+    va_list ap; va_start(ap, fmt);
+    vfprintf(tl_trace_fp, fmt, ap);
+    va_end(ap);
+    fputc('\n', tl_trace_fp);
+}
+static uint64_t tl_trace_hash(const void *p, size_t bytes)
+{
+    const unsigned char *b = p;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < bytes; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+    return h;
+}
+#define TL_SILENCE_HASH 0xb43a063055adc383ULL  /* FNV-1a of 4096 zero bytes (all chunks of silence) */
+
 static void pulse_write(const int16_t *samples, int frames, int channels, int rate)
 {
     if (frames <= 0 || channels <= 0 || rate <= 0) return;
     pthread_mutex_lock(&P.mu);
     pulse_stats(frames, channels, rate);
+    const size_t bf = (size_t)channels * 2u;   /* bytes per frame */
+    const size_t ns = (size_t)frames * (size_t)channels;
+
+    /* The guest's Wwise mixer mutates an already-enqueued OpenSL buffer asynchronously -- on the
+     * Deck its late slot (every fourth write) is rewritten right as the pump reaches it.  The
+     * pump used to hand the bare guest pointer to pa_simple_write(), which waits for Pulse to
+     * make room BEFORE copying; whether that copy landed before or after the mixer's overwrite
+     * decided whether the sink got the stale stream (the audible 1024-frame seam train) or the
+     * fresh one (clean).  TL_AUDIO_DUMP's unbuffered fwrite only masked it by yielding the CPU
+     * often enough.  Park briefly so the mixer finishes that write, then freeze a private copy:
+     * everything downstream (dump, trace, ring, pa_simple_write) sees the same immutable data. */
+    static long delay_us = -1;
+    if (delay_us < 0) {
+        const char *v = getenv("TL_AUDIO_WRITE_DELAY_US");
+        long n = v ? strtol(v, NULL, 10) : 1000;
+        delay_us = (n >= 0 && n <= 1000000) ? n : 1000;
+    }
+    if (delay_us > 0 && !P.failed) {
+        struct timespec ts = { 0, delay_us * 1000L };
+        nanosleep(&ts, NULL);
+    }
+    static int16_t *snap_buf; static size_t snap_cap;
+    if (snap_cap < ns) {
+        free(snap_buf);
+        snap_buf = (int16_t *)malloc(ns * sizeof(int16_t));
+        snap_cap = snap_buf ? ns : 0;
+    }
+    const int16_t *src = samples;
+    if (snap_buf) { memcpy(snap_buf, samples, ns * sizeof(int16_t)); src = snap_buf; }
+
+    FILE *d = tl_dump_file();
+    if (d) fwrite(src, bf, (size_t)frames, d);
+    static unsigned long tr_pw;
+    uint64_t tr_h0 = 0; int tr_log = 0;
+    if (tl_audio_trace_on()) {
+        tr_h0 = tl_trace_hash(src, ns * 2u);
+        if (tr_h0 != TL_SILENCE_HASH) {
+            ++tr_pw; tr_log = 1;
+            tl_audio_trace("pw #%lu ptr %p h %016llx f0 %d", tr_pw, (const void *)samples,
+                           (unsigned long long)tr_h0, src[0]);
+        }
+    }
     if (P.failed) { pthread_mutex_unlock(&P.mu); pace_silence(frames, rate); return; }
     if (!P.s) {
         if (!pulse_open(rate, channels)) {
@@ -466,7 +569,6 @@ static void pulse_write(const int16_t *samples, int frames, int channels, int ra
         }
         P.rate = rate; P.channels = channels;
     }
-    const size_t bf = (size_t)channels * 2u;   /* bytes per frame */
 
     if (tl_ring_on() && F.ring && F.thread_run) {
         /* Ring push: the guest only fills the client ring (blocking only when it is full -- that
@@ -488,7 +590,7 @@ static void pulse_write(const int16_t *samples, int frames, int channels, int ra
             const size_t n = ((size_t)frames - done < room) ? ((size_t)frames - done) : room;
             for (size_t i = 0; i < n; i++) {
                 const size_t pos = (F.head + F.count + i) % TL_RING_FRAMES;
-                memcpy(&F.ring[pos * (size_t)channels], &samples[(done + i) * (size_t)channels], bf);
+                memcpy(&F.ring[pos * (size_t)channels], &src[(done + i) * (size_t)channels], bf);
             }
             F.count += n;
             done += n;
@@ -506,7 +608,7 @@ static void pulse_write(const int16_t *samples, int frames, int channels, int ra
     int done = 0;
     while (done < frames) {
         const int n = (chunk > 0 && frames - done > chunk) ? chunk : frames - done;
-        if (P.pa_write(P.s, samples + (size_t)done * bf, (size_t)n * bf, &err) != 0) {
+        if (P.pa_write(P.s, src + (size_t)done * bf, (size_t)n * bf, &err) != 0) {
             /* The stream is dead (the sink went away under us): log once and pace silence from here
              * on, the way Apple's ring_write gives up on a queue the system stopped draining. */
             tl_log_line("audio: pulse: the write failed (%s); paced silence from here on",
@@ -515,6 +617,10 @@ static void pulse_write(const int16_t *samples, int frames, int channels, int ra
             pthread_mutex_unlock(&P.mu); pace_silence(frames, rate); return;
         }
         done += n;
+    }
+    if (tr_log) {
+        uint64_t h1 = tl_trace_hash(src, (size_t)frames * (size_t)channels * 2u);
+        if (h1 != tr_h0) tl_audio_trace("pw #%lu AFTER h %016llx CHANGED", tr_pw, (unsigned long long)h1);
     }
     pthread_mutex_unlock(&P.mu);
 }
