@@ -251,13 +251,13 @@ static bool pulse_open(int rate, int channels)
      * (mod 512) -- and 24000 frames is 448 mod 512, exactly the second seam offset. With aligned
      * sizes (tlength 24576 = 3 * 8192, an exact multiple of every PipeWire quantum power of two up
      * to its 8192 max -- 512: 48, 1024: 24, 2048: 12, 4096: 6, 8192: 3; minreq 512 = one quantum)
-     * that 448-offset train disappeared. The remaining seams were a 1024-frame grid (one quantum
-     * pair on the Deck): pipewire-pulse's stream_process() drops samples (skips ahead to the newest
-     * data) when the ring holds more than attr.maxlength, and with maxlength == tlength the
-     * client's data intermittently overshoots tlength at quantum 512 -- that skip is the audible
-     * splice. maxlength therefore defaults to TWICE tlength (49152 frames = 1.024 s at 48 kHz;
-     * measured 193 seams/20 s at == tlength vs 2 at 2 * tlength), well under the server's own
-     * 4 MB MAXLENGTH clamp. The defaults are fixed frame counts, not rate-scaled, so the
+     * that 448-offset train disappeared. The remaining 1024-frame seam train was not pipewire-pulse's
+     * overrun skip: it was the guest-buffer overwrite race in pulse_write() (see the comment there
+     * and the header; Wwise rewrites a queued OpenSL buffer while pa_simple_write waits to copy,
+     * and the 1 ms delay + immutable snapshot fixed it). maxlength still defaults to TWICE tlength
+     * (49152 frames = 1.024 s at 48 kHz) as defensive headroom under the server's 4 MB MAXLENGTH
+     * clamp; with the snapshot fix the old maxlength == tlength is clean as well. The defaults
+     * are fixed frame counts, not rate-scaled, so the
      * alignment holds at any rate: tlength 24576 frames (0.512 s at 48 kHz, 0.557 s at 44.1 kHz),
      * maxlength 49152, prebuf half of tlength (12288), minreq 512 frames (10.67 ms at 48 kHz).
      * Bytes = frames * channels * 2; a knob value past 2^28 frames clamps, and bytes are
@@ -269,9 +269,10 @@ static bool pulse_open(int rate, int channels)
     if (max_frames > (1u << 28)) max_frames = 1u << 28;
     uint32_t tlength_frames = 24576;   /* fixed frames, not rate/2: 3 * 8192, aligned to every PipeWire quantum */
     tlength_frames = tl_attr_frames("TL_AUDIO_TLENGTH_FRAMES", tlength_frames, max_frames);
-    /* maxlength defaults to TWICE the (possibly overridden) tlength: pipewire-pulse skips ahead
-     * (drops samples) when the ring holds more than attr.maxlength, and at a 512-frame graph
-     * quantum the client intermittently overshoots tlength itself when maxlength == tlength. */
+    /* maxlength defaults to TWICE the (possibly overridden) tlength as defensive headroom for
+     * pipewire-pulse's ring clamp (it drops samples when the ring exceeds attr.maxlength); it is
+     * not the cause of the Deck seam train -- that was the guest-buffer overwrite race fixed by
+     * the delayed immutable snapshot in pulse_write(). */
     uint32_t maxlength_frames = tl_attr_frames("TL_AUDIO_MAXLENGTH_FRAMES", 2u * tlength_frames, max_frames);
     uint32_t prebuf_frames = tl_attr_frames("TL_AUDIO_PREBUF_FRAMES", tlength_frames / 2u, max_frames);
     uint32_t minreq_frames = tl_attr_frames("TL_AUDIO_MINREQ_FRAMES", 512u, max_frames);  /* one 512-frame quantum */
