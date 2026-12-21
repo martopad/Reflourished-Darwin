@@ -22,6 +22,20 @@
 
 extern void (*tl_cocos_audio_hook)(const int16_t *samples, int frames, int channels, int rate);
 
+/* TL_AUDIO_TRACE=<path>: diagnostic trace of the OpenSL buffer queue + host audio hand-off (buffer
+ * pointers, hashes, queue counters) used to pin the Deck dump-vs-monitor chunk-order mismatch. */
+extern int tl_audio_trace_on(void);
+extern void tl_audio_trace(const char *fmt, ...);
+static uint64_t sl_trace_hash(const void *p, size_t bytes)
+{
+    const unsigned char *b = p;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < bytes; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+    return h;
+}
+static unsigned long sl_trace_th(void) { return (unsigned long)pthread_self(); }
+#define SL_SILENCE_HASH 0xb43a063055adc383ULL  /* FNV-1a of 4096 zero bytes */
+
 enum {
     SL_OK = 0, SL_PARAMETER_INVALID = 2, SL_FEATURE_UNSUPPORTED = 12, SL_BUFFER_INSUFFICIENT = 7,
     SL_PLAYING = 3, SL_PAUSED = 2, SL_STOPPED = 1,
@@ -218,11 +232,35 @@ static void *player_pump(void *arg)
         if (atomic_load(&o->play_state) != SL_PLAYING) { usleep(2000); continue; }
         pthread_mutex_lock(&o->mu);
         const void *data = NULL; uint32_t size = 0;
+        int tr_qh = o->qhead, tr_qc = o->qcount; uint32_t tr_qi = o->qindex;
+        const void *tr_ptrs[MAX_QUEUE]; uint32_t tr_sizes[MAX_QUEUE]; int tr_nq = 0;
         if (o->qcount > 0) { data = o->q[o->qhead].data; size = o->q[o->qhead].size; }
+        if (tl_audio_trace_on()) {
+            tr_nq = tr_qc < MAX_QUEUE ? tr_qc : MAX_QUEUE;
+            for (int i = 0; i < tr_nq; i++) {
+                int s = (tr_qh + i) % MAX_QUEUE;
+                tr_ptrs[i] = o->q[s].data; tr_sizes[i] = o->q[s].size;
+            }
+        }
         pthread_mutex_unlock(&o->mu);
         if (!data) { usleep(1000); continue; }
         int ch = o->channels > 0 ? o->channels : 2, rate = o->rate > 0 ? o->rate : 48000;
         int frames = (int)(size / (2u * (uint32_t)ch));
+        if (tl_audio_trace_on()) {
+            uint64_t h = sl_trace_hash(data, size);
+            if (h != SL_SILENCE_HASH) {
+                tl_audio_trace("pump ptr %p size %u f0 %d h %016llx qhead %d qcount %d qindex %u th %lx",
+                               data, size, ((const int16_t *)data)[0], (unsigned long long)h, tr_qh, tr_qc,
+                               tr_qi, sl_trace_th());
+                static unsigned long tr_snap;
+                if (++tr_snap <= 24) {
+                    for (int i = 0; i < tr_nq; i++) {
+                        uint64_t sh = tr_ptrs[i] ? sl_trace_hash(tr_ptrs[i], tr_sizes[i]) : 0;
+                        tl_audio_trace("snap slot+%d ptr %p h %016llx", i, tr_ptrs[i], (unsigned long long)sh);
+                    }
+                }
+            }
+        }
         if (tl_cocos_audio_hook) tl_cocos_audio_hook((const int16_t *)data, frames, ch, rate);
         else { struct timespec ts = { 0, (long)((double)frames * 1e9 / rate) }; nanosleep(&ts, NULL); }
         pthread_mutex_lock(&o->mu);
@@ -268,25 +306,44 @@ static uint32_t q_Enqueue(const void *self, const void *buf, uint32_t size)
     pthread_mutex_lock(&o->mu);
     if (o->qcount >= MAX_QUEUE) { pthread_mutex_unlock(&o->mu); return SL_BUFFER_INSUFFICIENT; }
     int tail = (o->qhead + o->qcount) % MAX_QUEUE;
+    int tr_qh = o->qhead, tr_qc = o->qcount; uint32_t tr_qi = o->qindex;
+    uint64_t tr_h = 0; int tr_f0 = 0, tr_log = 0;
+    if (tl_audio_trace_on() && buf && size >= 2u) {
+        tr_h = sl_trace_hash(buf, size); tr_f0 = *(const int16_t *)buf;
+        tr_log = tr_h != SL_SILENCE_HASH;
+    }
     o->q[tail].data = buf; o->q[tail].size = size;
     o->qcount++;
+    int tr_qc2 = o->qcount;
     pthread_mutex_unlock(&o->mu);
+    if (tr_log) {
+        static unsigned long tr_enq;
+        tl_audio_trace("enq #%lu ptr %p size %u f0 %d h %016llx tail %d qhead %d qcount %d qindex %u th %lx",
+                       ++tr_enq, buf, size, tr_f0, (unsigned long long)tr_h, tail, tr_qh, tr_qc2, tr_qi,
+                       sl_trace_th());
+    }
     return SL_OK;
 }
 static uint32_t q_Clear(const void *self)
 {
     sl_object *o = OBJ_FROM(self, vt_bq);
     pthread_mutex_lock(&o->mu);
+    int tr_qh = o->qhead; uint32_t tr_qi = o->qindex; int tr_qc = o->qcount;
     o->qcount = 0;
     pthread_mutex_unlock(&o->mu);
+    if (tl_audio_trace_on())
+        tl_audio_trace("clear qhead %d qcount %d qindex %u th %lx", tr_qh, tr_qc, tr_qi, sl_trace_th());
     return SL_OK;
 }
 static uint32_t q_GetState(const void *self, uint32_t *state)       /* { count, index } */
 {
     sl_object *o = OBJ_FROM(self, vt_bq);
     pthread_mutex_lock(&o->mu);
-    if (state) { state[0] = (uint32_t)o->qcount; state[1] = o->qindex; }
+    uint32_t c = (uint32_t)o->qcount, ix = o->qindex;
+    if (state) { state[0] = c; state[1] = ix; }
     pthread_mutex_unlock(&o->mu);
+    if (tl_audio_trace_on())
+        tl_audio_trace("getstate count %u index %u th %lx", c, ix, sl_trace_th());
     return SL_OK;
 }
 static uint32_t q_RegisterCallback(const void *self, void (*cb)(void *, void *), void *ctx)
