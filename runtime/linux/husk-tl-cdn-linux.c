@@ -6,7 +6,8 @@
  * already uses), with the same rules as the Mac and Windows clients: https to
  * reflourished.ducnguyen.org only, no redirects, 30 s without data and 60 s in
  * total, the server's Date required. Every allowed URL is fetched (the content
- * archive, the title screen's news list and its pictures). Only the content
+ * archive, the title screen's news list and its pictures; PNG banner pictures
+ * are refused because the guest crashes taking a delivered one). Only the content
  * archive, /cdn/1.5.0.main.tar, has a local copy: its body must be a complete
  * gzip archive before it replaces that copy, and when the network fails the
  * saved copy answers, dated now. Any other request that fails is a plain
@@ -52,6 +53,7 @@ bool tl_cdn_allowed_url(const char *url)
         long port = strtol(rest + 1, &end, 10);
         if (port != 443 || (end && *end && *end != '/')) return false;
     }
+    if (strcasestr(rest, ".png")) return false;   /* guest banner code crashes on delivered PNGs */
     return true;
 }
 
