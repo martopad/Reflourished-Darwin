@@ -41,9 +41,10 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
   (stub page of `svc #n; ret`, `tl_x64_invoke`/`tl_x64_reverse`, 32-byte guest-callback thunks,
   ScarletNX module cache, code-range registration). This is where arm64 code executes.
 - `husk-tl-linux-standins.c` — the Android framework pieces PvZ2 does not use, the code-write
-  emulation and the host services (CDN, http, audio, EGL pool, level check), answering "not here"
+  emulation and the host services (http, EGL pool, level check), answering "not here"
   the way `runtime/win/husk-tl-win-standins.c` does for Windows (Linux's loader gives one RWX
-  view, so the guest's stores need no emulation).
+  view, so the guest's stores need no emulation). The CDN is not here any more:
+  `husk-tl-cdn-linux.c` is the live client.
 - `tl-linux-compat.c` — the Linux implementations of the Darwin calls the runtime makes that
   Linux answers differently (the role `runtime/win/tl-win-compat.c` plays for Windows).
 - `compat/` — the headers the runtime includes that Linux does not carry, in the same shape as
@@ -67,16 +68,22 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
 - **Every source change is a `#ifdef __linux__` branch or a guarded include.** The Mac, iOS and
   Windows code paths are byte-for-byte what they were; the compat headers answer the Darwin
   names on Linux the way `runtime/win/compat/` answers them on Windows.
-- **The CDN is a deliberate no-network stand-in, and the mod-update manifest failing is not
-  fatal.** `tl_cdn_allowed_url` answers false (`husk-tl-linux-standins.c`), so every HTTP
-  transaction — the mod's update manifest (`mc_1.5.0.json`, `AppInit.json`), the `main.tar`
-  archive, the telemetry pings — is failed straight back to the guest with a
-  `HttpTransactionError` ("HTTP fail ... outside CDN allowlist", `husk-tl-pvz2.c`). That is the
-  offline port's intent, and a running game confirms the manifest path does not block it: the
-  game proceeds from its local data (the guest logs `CDN:: Extracting TAR file main.tar` a
-  second after the failure), renders the title screen, and keeps swapping frames for minutes —
-  one attempt per URL, no crash, no hang, no retry storm. A real network would belong to a
-  later phase, with the allowlist the Mac host uses.
+- **The CDN is a live libcurl client, and a failed manifest is not fatal.**
+  `husk-tl-cdn-linux.c` (the Windows port's `husk-tl-cdn-win.c` in POSIX) fetches the
+  project's own URLs — `https://reflourished.ducnguyen.org` only, no redirects,
+  `Accept-Encoding: identity`, 30 s without data and 60 s in total, the server's RFC 1123
+  `Date` required, 64 MiB body cap — on a worker thread, so the content archive
+  (`1.5.0.main.tar`) and the update manifests (`mc_1.5.0.json`, `AppInit.json`) download
+  for real. Only `/cdn/1.5.0.main.tar` has a local copy (`<data>/No_Backup/1.5.0.main.tar`,
+  or `TL_PVZ2_MAIN_TAR`): its body must inflate to a complete gzip archive (1 KiB–128 MiB)
+  before it replaces that copy atomically (`.part` + rename), and when a fetch fails the
+  saved copy answers, dated now. `TL_PVZ2_CDN=offline` skips the network and answers from
+  the copy; `TL_CDN_TRACE` logs a rejected `Date` header. URLs outside the allowlist (the
+  telemetry pings) still fail with `HttpTransactionError`. With `TL_PVZ2_CDN=offline` the game
+  runs to the world map from the local copy; live, the title screen's news-banner pictures are
+  the one thing the guest cannot take yet — its Nimble banner code crashes on a delivered
+  banner image (a guest-side gap, the bytes are verified correct), so a live run stops at the
+  title screen until that is fixed.
 
 ## Status
 

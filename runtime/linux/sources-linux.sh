@@ -2,8 +2,9 @@
 # The Windows port's shared set (runtime/win/sources.sh) without its Windows-only stand-ins,
 # plus the shared bionic files, which Linux's POSIX provides for directly (Windows replaced
 # those with its own husk-tl-bionic-win*). The Darwin-only files stay out, as they are out of
-# the Windows build too: the .m files (cdn, http, sensors, egl-pool, pvz2-level) have no Linux
-# stand-in yet, and husk-tl-aot.c, husk-tl-audio.c, husk-jit-arena.c, husk-console-host.c and
+# the Windows build too: the .m files (http, sensors, egl-pool, pvz2-level) have no Linux
+# stand-in yet -- the CDN does, as husk-tl-cdn-linux.c in LINUX_GAME below -- and
+# husk-tl-aot.c, husk-tl-audio.c, husk-jit-arena.c, husk-console-host.c and
 # the dvm/jni extras the Windows list leaves out are not here either. The codewrite calls
 # (husk-tl-bionic-io.c, husk-tl-pvz2.c, husk-tl-dvm-android.c) get their Linux stand-in in
 # husk-tl-linux-standins.c below; the aot calls the driver makes unconditionally (husk-tl-pvz2.c)
@@ -16,10 +17,12 @@ LINUX_CORE="$H/tl-linux-compat.c $H/husk-tl-linux-standins.c $H/husk-tl-aot-linu
 
 # The game: the driver and the host-agnostic pieces of it, as the Windows build's game group
 # carries them minus its Windows stand-ins. The Linux host's OBB download (husk-obb-linux.c,
-# the Windows port's husk-obb-win.c in POSIX) is in this group; audio has its Linux counterpart
+# the Windows port's husk-obb-win.c in POSIX) is in this group, and so is the CDN client
+# (husk-tl-cdn-linux.c, the Windows port's husk-tl-cdn-win.c in POSIX over libcurl); audio has
+# its Linux counterpart
 # now -- husk-tl-audio-linux.c's tl_audio_install() replaces the stand-in (it dlopens
 # libpulse-simple, so there is no link-time dependency) -- next to husk-tl-sound.c, which
 # lazily calls it. Window, input and the update feed come in a later phase
 # (runtime/linux/README.md, "Status"), where the Windows build's pvz2-windows.c and friends
 # get their Linux counterparts.
-LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c $H/husk-obb-linux.c $H/husk-tl-audio-linux.c"
+LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c $H/husk-obb-linux.c $H/husk-tl-cdn-linux.c $H/husk-tl-audio-linux.c"

@@ -14,7 +14,6 @@
 #include <string.h>
 
 #include "husk-tl-dvm-internal.h"
-#include "husk-tl-cdn.h"
 #include "husk-tl-bionic.h"
 
 dvm_native_fn tl_gfx_native(const char *name, const char *sig) { (void)name; (void)sig; return NULL; }
@@ -47,10 +46,11 @@ void tl_codewrite_note_protect(void *addr, size_t len, int prot) { (void)addr; (
 /* ------------------------------------------------------------- host services
  *
  * The host services the shared sources call that the Linux build has no counterpart for yet
- * (the host, its network and the level check come in a later phase;
+ * (the host, the generic http/dns and the level check come in a later phase;
  * runtime/linux/README.md "Status"). They answer "not here", the way Windows' own stand-ins
  * do; the game's start-up path reaches none of them before its first frame. Audio has its
- * counterpart now: husk-tl-audio-linux.c's tl_audio_install(). */
+ * counterpart now: husk-tl-audio-linux.c's tl_audio_install(). The CDN has its counterpart
+ * now: husk-tl-cdn-linux.c's live client, the Windows port's husk-tl-cdn-win.c over libcurl. */
 void tl_http_install(void) {}
 int tl_dns_servers(char out[][64], int max) { (void)out; (void)max; return 0; }
 unsigned tl_egl_swap_buffers_pooled(unsigned (*swap)(void *, void *), void *display, void *surface) { return swap(display, surface); }
@@ -59,29 +59,6 @@ bool tl_assetstream_stored(const char *name, int *fd, int64_t *off, int64_t *len
 {
     (void)name; (void)fd; (void)off; (void)len;
     return false;
-}
-
-/* The CDN: without an allowed URL the driver's HTTP layer never asks for a fetch, so the
- * fetch stand-in only ever runs if something else calls it -- it logs and completes with
- * nothing. The refcount helpers are real, because the driver's HTTP layer uses them on
- * responses it holds. */
-bool tl_cdn_allowed_url(const char *url) { (void)url; return false; }
-void tl_cdn_fetch(const char *url, const char *method, const void *body, size_t length,
-                  const char *cache_path, uint64_t token, tl_cdn_completion completion)
-{
-    tl_log_line("standin: tl_cdn_fetch(%s) without a network (Phase 2+)", url ? url : "?");
-    (void)method; (void)body; (void)length; (void)cache_path;
-    if (completion) completion(token, NULL);
-}
-/* The header's contract is owned: Windows' stand-in returns a _strdup of the value (or of
- * ""), and the driver's caller frees it (husk-tl-pvz2.c J_http_header), so the empty answer
- * is a strdup like the rest. */
-char *tl_cdn_header(const tl_cdn_response *r, const char *key) { (void)r; (void)key; return strdup(""); }
-void tl_cdn_response_retain(tl_cdn_response *r) { if (r) r->refs++; }
-void tl_cdn_response_free(tl_cdn_response *r)
-{
-    if (!r || --r->refs) return;
-    free(r->body); free(r);
 }
 
 /* The NDK's bitmap API: the Darwin build makes it from CoreText (husk-tl-dvm-graphics.c,
