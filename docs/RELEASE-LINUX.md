@@ -16,7 +16,7 @@ All under `out/linux-old` (or `$RFL_OUT`), named after the game version
 |---|---|
 | `PvZ2-Reflourished-<game>-Linux-x64.tar.gz` (+ `.sha256sums`) | `rfl-linux-window`, `rfl-linux-driver`, `rfl-launch.sh`, desktop entry, icon, `README-linux.txt` |
 | `PvZ2-Reflourished-<game>-Linux-x64-x86_64.AppImage` | the two binaries, the launcher, the desktop entry, the icon and `libSDL2-2.0.so.0` bundled from the compat environment (AppRun puts it first on the library path); no README |
-| `PvZ2-Reflourished-<game>-Linux-x64.flatpak` | the two binaries, the launcher, the desktop entry and the icon over `org.freedesktop.Platform` 24.08 — no README, no bundled SDL2 (the runtime's); `flatpak/io.github.martopad.reflourished-darwin.yml` |
+| `PvZ2-Reflourished-<game>-Linux-x64.flatpak` | the two binaries, the launcher, the desktop entry and the icon over `org.freedesktop.Platform` 26.08 — no README, no bundled SDL2 (the runtime's); `flatpak/io.github.martopad.reflourished-darwin.yml` |
 
 **No game code ships.** The 1.3 GB OBB downloads from the mod's link on first
 launch and is checked (size + sha256 from `data/game-1.5.0.json`) before the game

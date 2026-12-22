@@ -6,7 +6,7 @@
 # separate rule (AGENTS.md) and stay untouched.
 app-id: io.github.martopad.reflourished-darwin
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: rfl-launch
 finish-args:
@@ -18,7 +18,7 @@ finish-args:
   - --socket=fallback-x11
   # The game's audio: the runtime dlopens libpulse-simple (husk-tl-audio-linux.c), and the
   # sandbox blocks the audio socket unless it is asked for; the flatpak runtime ships the
-  # library itself (org.freedesktop.Platform 24.08).
+  # library itself (org.freedesktop.Platform 26.08).
   - --socket=pulseaudio
 modules:
   - name: reflourished

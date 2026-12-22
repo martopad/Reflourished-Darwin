@@ -35,7 +35,7 @@
  *
  * libpulse-simple.so.0 is dlopen'd at install time, never linked: the bookworm compat container
  * that builds the release artifacts has no libpulse-dev, and the flatpak runtime
- * (org.freedesktop.Platform 24.08) ships the library at runtime. If the dlopen fails -- or the
+ * (org.freedesktop.Platform 26.08) ships the library at runtime. If the dlopen fails -- or the
  * stream cannot be opened -- this logs one line and leaves the hook NULL (or paces the silence
  * itself): silent, paced, no crash, exactly like a muted run.
  */
