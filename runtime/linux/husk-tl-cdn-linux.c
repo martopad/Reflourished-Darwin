@@ -175,6 +175,29 @@ static tl_cdn_response *local_answer(const char *cache, const char *why)
     return make_response(body, len, 200, h);
 }
 
+/* The live manifest carries only the title's Draper ad list (plus notes).
+ * The guest turns each ad into a DraperAdWidget whose LoadingCarouselWidget
+ * spinner stays on the title screen while its PNG is fetched; those PNGs
+ * crash the guest (see tl_cdn_allowed_url), so they are refused. Answer the
+ * manifest with an ad-free copy instead: the content archive and AppInit are
+ * fetched separately, and no ad widget is created. */
+static tl_cdn_response *manifest_answer(void)
+{
+    static const char body[] = "{\"ads\":[],\"notes\":[],\"result\":{\"status\":\"OK\",\"message\":\"\"}}";
+    unsigned char *copy = malloc(sizeof(body) - 1);
+    if (!copy) return NULL;
+    memcpy(copy, body, sizeof(body) - 1);
+    headers *h = calloc(1, sizeof(*h));
+    char date[64]; rfc1123_now(date, sizeof(date));
+    char length[32]; snprintf(length, sizeof(length), "%zu", sizeof(body) - 1);
+    header_add(h, "date", date);
+    header_add(h, "content-length", length);
+    header_add(h, "content-type", "application/json");
+    tl_log_line("pvz2: CDN live manifest -> ad-free answer, %zu bytes, Date %s",
+                sizeof(body) - 1, date);
+    return make_response(copy, sizeof(body) - 1, 200, h);
+}
+
 /* ------------------------------------------------------------------ transfer */
 
 /* libcurl's global state, once for the process: the OBB downloader and the CDN
@@ -363,10 +386,13 @@ static void do_job(job *j)
     size_t path_len = path ? strcspn(path, "?#") : 0;
     bool archive = path && path_len == strlen("/cdn/1.5.0.main.tar") &&
                    !strncmp(path, "/cdn/1.5.0.main.tar", path_len);
+    bool manifest = path && path_len == strlen("/cdn/mc_1.5.0.json") &&
+                    !strncmp(path, "/cdn/mc_1.5.0.json", path_len);
     const char *cache = archive ? j->cache : NULL;
     if (tl_cdn_allowed_url(j->url)) {
         const char *mode = getenv("TL_PVZ2_CDN");
         if (mode && !strcmp(mode, "offline")) snprintf(why, sizeof why, "forced offline");
+        else if (manifest) r = manifest_answer();
         else r = http_fetch(j->url, j->method, j->body, j->length, cache, why, sizeof why);
         if (!r) r = local_answer(cache, why);
     }

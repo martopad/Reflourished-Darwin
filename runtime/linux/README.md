@@ -79,11 +79,11 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
   before it replaces that copy atomically (`.part` + rename), and when a fetch fails the
   saved copy answers, dated now. `TL_PVZ2_CDN=offline` skips the network and answers from
   the copy; `TL_CDN_TRACE` logs a rejected `Date` header. URLs outside the allowlist (the
-  telemetry pings) still fail with `HttpTransactionError`. With `TL_PVZ2_CDN=offline` the game
-  runs to the world map from the local copy; live, the title screen's news-banner pictures are
-  the one thing the guest cannot take yet — its Nimble banner code crashes on a delivered
-  banner image (a guest-side gap, the bytes are verified correct), so a live run stops at the
-  title screen until that is fixed.
+  telemetry pings) still fail with `HttpTransactionError`. Both offline and live runs reach the
+  world map and the Review dialog. Live banner PNGs are refused (the guest's Nimble/Draper code
+  crashes on a delivered image), and the live ad manifest (`mc_1.5.0.json`) is answered with an
+  ad-free copy so the refused PNGs do not leave Draper loading-flower spinners on the title
+  screen.
 
 ## Status
 
