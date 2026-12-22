@@ -164,7 +164,7 @@ static int gather(const CPU *c, const char *sig, uint64_t *slots, int cap)
         uint64_t v;
         bool fp = (*p == 'f' || *p == 'd');
         if (*p == 'f') v = nfr < 8 ? (uint64_t)c->v[nfr].s[0] : (uint64_t)(uint32_t)*stk++;
-        else if (*p == 'd') v = nfr < 8 ? c->v[nfr].df[0] : *stk++;
+        else if (*p == 'd') v = nfr < 8 ? c->v[nfr].d[0] : *stk++;
         else if (*p == 'F') {
             uint64_t g = ngr < 8 ? c->x[ngr] : *stk++;
             const char *in = inner_sig(p, &p);
@@ -181,13 +181,15 @@ static int gather(const CPU *c, const char *sig, uint64_t *slots, int cap)
     return nstk;
 }
 
+/* the guest's vector register holds the raw bits: copy through V128.d (u64), never V128.df (double),
+ * which would turn an integer assignment into a numeric double conversion and corrupt the returned value. */
 static void put_result(CPU *c, char t, uint64_t rax, const uint64_t xmm[2])
 {
     switch (t) {
     case 'v': break;
     case 'f': memset(&c->v[0], 0, 16); c->v[0].s[0] = (uint32_t)xmm[0]; break;
-    case 'd': memset(&c->v[0], 0, 16); c->v[0].df[0] = xmm[0]; break;
-    case 'q': c->v[0].df[0] = xmm[0]; c->v[0].df[1] = xmm[1]; break;
+    case 'd': memset(&c->v[0], 0, 16); c->v[0].d[0] = xmm[0]; break;
+    case 'q': c->v[0].d[0] = xmm[0]; c->v[0].d[1] = xmm[1]; break;
     default:  c->x[0] = narrow(t, rax); break;
     }
 }
@@ -203,7 +205,7 @@ static void call_va(CPU *c, const entry *e)
     uint64_t rax = tl_x64_invoke(e->fn, slots, 0, xmm);
     /* the implementation returns an integer or a double: both go back, the guest reads the one it expects */
     c->x[0] = rax;
-    memset(&c->v[0], 0, 16); c->v[0].df[0] = xmm[0];
+    memset(&c->v[0], 0, 16); c->v[0].d[0] = xmm[0];
 }
 
 static void on_svc(CPU *c, uint32_t imm)
@@ -499,7 +501,7 @@ uint64_t tl_guest_call_regs8(uint64_t pc, const uint64_t gp[8], const uint64_t f
     CPU saved;
     if (t->depth) saved = *c;
     t->depth++;
-    for (int i = 0; i < 8; i++) { c->x[i] = gp[i]; memset(&c->v[i], 0, 16); c->v[i].df[0] = fp[i]; }
+    for (int i = 0; i < 8; i++) { c->x[i] = gp[i]; memset(&c->v[i], 0, 16); c->v[i].d[0] = fp[i]; }
     uint64_t sp = (c->x[31] - 256 - (uint64_t)nstk * 8) & ~(uint64_t)15;   /* below whatever the guest has in flight */
     if (nstk) memcpy((void *)(uintptr_t)sp, stk, nstk * 8);
     c->x[31] = sp;
@@ -513,7 +515,7 @@ uint64_t tl_guest_call_regs8(uint64_t pc, const uint64_t gp[8], const uint64_t f
     if ((_mm_getcsr() & 0xFFC0u) != 0x1F80u) _mm_setcsr(0x1F80u);
     snx_recompiled_run(g_mod, c, pc, g_stop);
     uint64_t r = c->x[0];
-    if (fpret) *fpret = c->v[0].df[0];
+    if (fpret) *fpret = c->v[0].d[0];
     t->depth--;
     if (t->depth) *c = saved;
     else c->x[31] = (uint64_t)(uintptr_t)t->stack_hi - 64;
