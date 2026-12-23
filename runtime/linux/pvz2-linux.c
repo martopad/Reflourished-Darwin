@@ -428,6 +428,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* A hot-pack file the port corrects before the game starts (the quest-category
+     * footer layout; bionic-io keeps its unlink cleanup from removing it). */
+    void tl_pvz2_install_overrides(const char *);
+    tl_pvz2_install_overrides(data);
+
     /* The backend, decided before SDL_Init: the user's SDL_VIDEODRIVER wins outright;
      * otherwise Wayland where a session offers it and its EGL initializes, else X11. SDL
      * picks its video driver at init and prefers X11 whenever DISPLAY is set, so on a

@@ -25,4 +25,4 @@ LINUX_CORE="$H/tl-linux-compat.c $H/husk-tl-linux-standins.c $H/husk-tl-aot-linu
 # lazily calls it. Window, input and the update feed come in a later phase
 # (runtime/linux/README.md, "Status"), where the Windows build's pvz2-windows.c and friends
 # get their Linux counterparts.
-LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c $H/husk-obb-linux.c $H/husk-tl-cdn-linux.c $H/husk-tl-audio-linux.c"
+LINUX_GAME="$N/husk-tl-pvz2.c $N/husk-tl-pvz2-picker.c $N/husk-tl-opensles.c $T/husk-tl-sound.c $H/husk-obb-linux.c $H/husk-tl-cdn-linux.c $H/husk-tl-audio-linux.c $H/husk-tl-overrides-linux.c"

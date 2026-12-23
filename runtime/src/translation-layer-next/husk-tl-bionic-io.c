@@ -809,7 +809,17 @@ static int b_flock(int fd, int op) { TL_ERRNO_BEGIN(); int r = flock(fd, op); TL
 
 #define PATH1(rt, name, call) \
     static rt b_##name(const char *p) { char b[1024]; TL_ERRNO_BEGIN(); rt r = call(tl_path_resolve(p, b, sizeof(b))); TL_ERRNO_END(); return r; }
-PATH1(int, unlink, unlink)
+/* The Linux port writes a corrected hotui/questcategorywidget.rton before launch; the guest's
+ * startup hot-pack cleanup unlinks everything in hotpackagestorage/hotui, so this one stays. */
+static int b_unlink(const char *p)
+{
+    char b[1024];
+    const char *h = tl_path_resolve(p, b, sizeof(b));
+    static const char keep[] = "/hotpackagestorage/hotui/questcategorywidget.rton";
+    size_t n = strlen(h), k = sizeof keep - 1;
+    if (n >= k && !strcmp(h + n - k, keep)) return 0;
+    TL_ERRNO_BEGIN(); int r = unlink(h); TL_ERRNO_END(); return r;
+}
 PATH1(int, rmdir, rmdir)
 
 static int b_mkdir(const char *p, unsigned mode) { char b[1024]; TL_ERRNO_BEGIN(); int r = mkdir(tl_path_resolve(p, b, sizeof(b)), (mode_t)mode); TL_ERRNO_END(); ID_TRACE("id: mkdir(%s, %#o) -> %d", p, mode, r); return r; }
