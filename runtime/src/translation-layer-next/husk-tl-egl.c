@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "husk-tl-bionic.h"
@@ -822,19 +823,54 @@ static void w_glCopyImageSubData(unsigned sn, unsigned st, int sl, int sx, int s
                                  uint64_t dl, uint64_t dx, uint64_t dy, uint64_t dz, uint64_t w, uint64_t h, uint64_t d)
 { r_glCopyImageSubData(sn, st, sl, sx, sy, sz, dn, dt, (int)dl, (int)dx, (int)dy, (int)dz, (int)w, (int)h, (int)d); }
 
+/*
+ * TL_GL_LOG=1 logs the GL calls that make up a picture, with their arguments: uploads, binds, state, vertex pointers and
+ * draws. That is thousands of lines a second, so TL_GL_LOG_AFTER and TL_GL_LOG_FOR cut out a window: seconds after the
+ * first GL call, and how long. TL_GL_VERT=1 adds to every glDrawArrays the bounding box and the first corners of what it
+ * draws. This is how the invisible Review dialog was found: its corners were NaN (docs/TROUBLESHOOTING-PLAYBOOK.md).
+ */
+static bool gl_log_now(void)
+{
+    static int on = -1;
+    static double t0, after, length;
+    if (!on) return false;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+    if (on < 0) {
+        const char *e = getenv("TL_GL_LOG"), *a = getenv("TL_GL_LOG_AFTER"), *l = getenv("TL_GL_LOG_FOR");
+        on = e && atoi(e) ? 1 : 0;
+        after = a ? atof(a) : 0; length = l ? atof(l) : 0;
+        t0 = now;
+        if (!on) return false;
+    }
+    return now - t0 >= after && (length <= 0 || now - t0 <= after + length);
+}
+#define GL_LOG(...) do { if (gl_log_now()) tl_log_line("gl: " __VA_ARGS__); } while (0)
+static struct { const void *p; int stride; unsigned type; } g_gl_attr[8];   /* the last vertex pointers, for TL_GL_VERT */
+
 /* GLboolean arguments: AAPCS64 callers do not extend them, Apple's callee may assume they are. */
 static void (*r_glColorMask)(unsigned, unsigned, unsigned, unsigned);
 static void w_glColorMask(unsigned r, unsigned g, unsigned b, unsigned a) { r_glColorMask(r & 0xff, g & 0xff, b & 0xff, a & 0xff); }
 static void (*r_glDepthMask)(unsigned);
 static void w_glDepthMask(unsigned f) { r_glDepthMask(f & 0xff); }
 static void (*r_glVertexAttribPointer)(unsigned, int, unsigned, unsigned, int, const void *);
-static void w_glVertexAttribPointer(unsigned i, int s, unsigned t, unsigned n, int st, const void *p) { r_glVertexAttribPointer(i, s, t, n & 0xff, st, p); }
+static void w_glVertexAttribPointer(unsigned i, int s, unsigned t, unsigned n, int st, const void *p)
+{
+    if (i < 8) { g_gl_attr[i].p = p; g_gl_attr[i].stride = st; g_gl_attr[i].type = t; }
+    r_glVertexAttribPointer(i, s, t, n & 0xff, st, p);
+    GL_LOG("glVertexAttribPointer(idx %u, size %d, type %#x, norm %#x, stride %d, ptr %p)", i, s, t, n & 0xff, st, p);
+}
 static void (*r_glUniformMatrix2fv)(int, int, unsigned, const float *);
 static void w_glUniformMatrix2fv(int l, int c, unsigned t, const float *v) { r_glUniformMatrix2fv(l, c, t & 0xff, v); }
 static void (*r_glUniformMatrix3fv)(int, int, unsigned, const float *);
 static void w_glUniformMatrix3fv(int l, int c, unsigned t, const float *v) { r_glUniformMatrix3fv(l, c, t & 0xff, v); }
 static void (*r_glUniformMatrix4fv)(int, int, unsigned, const float *);
-static void w_glUniformMatrix4fv(int l, int c, unsigned t, const float *v) { r_glUniformMatrix4fv(l, c, t & 0xff, v); }
+static void w_glUniformMatrix4fv(int l, int c, unsigned t, const float *v)
+{
+    r_glUniformMatrix4fv(l, c, t & 0xff, v);
+    if (v) GL_LOG("glUniformMatrix4fv(loc %d, count %d, scale %.4g %.4g %.4g, move %.4g %.4g %.4g)", l, c, v[0], v[5], v[10], v[12], v[13], v[14]);
+}
 static void (*r_glSampleCoverage)(float, unsigned);
 static void w_glSampleCoverage(float v, unsigned i) { r_glSampleCoverage(v, i & 0xff); }
 
@@ -1128,38 +1164,118 @@ static void glk_report(const char *call, const char *fmt, ...)
     char args[200]; va_list ap; va_start(ap, fmt); vsnprintf(args, sizeof(args), fmt, ap); va_end(ap);
     tl_log_line("gl: %s(%s) -> error %#x", call, args, e);
 }
+static unsigned g_gl_unit, g_gl_tex[8], g_gl_prog, g_gl_fbo;   /* what the next draw uses, for the two logs */
+#define UNIT_TEX g_gl_unit, g_gl_tex[g_gl_unit]
 static void (*k_glCompressedTexImage2D)(unsigned, int, unsigned, int, int, int, int, const void *);
 static void c_glCompressedTexImage2D(unsigned t, int l, unsigned f, int w, int h, int b, int n, const void *d)
-{ k_glCompressedTexImage2D(t, l, f, w, h, b, n, d); glk_report("glCompressedTexImage2D", "%#x, %d, format %#x, %dx%d, %d bytes", t, l, f, w, h, n); }
+{
+    GL_LOG("glCompressedTexImage2D(unit %u tex %u, level %d, format %#x, %dx%d, %d bytes)", UNIT_TEX, l, f, w, h, n);
+    k_glCompressedTexImage2D(t, l, f, w, h, b, n, d);
+    glk_report("glCompressedTexImage2D", "%#x, %d, format %#x, %dx%d, %d bytes", t, l, f, w, h, n);
+}
 static void (*k_glTexImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
 static void c_glTexImage2D(unsigned t, int l, int i, int w, int h, int b, unsigned f, unsigned ty, const void *d)
-{ k_glTexImage2D(t, l, i, w, h, b, f, ty, d); glk_report("glTexImage2D", "%#x, %d, internal %#x, %dx%d, format %#x, type %#x", t, l, i, w, h, f, ty); }
+{
+    GL_LOG("glTexImage2D(unit %u tex %u, level %d, internal %#x, %dx%d, format %#x, type %#x)", UNIT_TEX, l, i, w, h, f, ty);
+    k_glTexImage2D(t, l, i, w, h, b, f, ty, d);
+    glk_report("glTexImage2D", "%#x, %d, internal %#x, %dx%d, format %#x, type %#x", t, l, i, w, h, f, ty);
+}
 static void (*k_glTexSubImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
 static void c_glTexSubImage2D(unsigned t, int l, int x, int y, int w, int h, unsigned f, unsigned ty, const void *d)
-{ k_glTexSubImage2D(t, l, x, y, w, h, f, ty, d); glk_report("glTexSubImage2D", "%#x, %d, %d,%d %dx%d, format %#x, type %#x", t, l, x, y, w, h, f, ty); }
+{
+    GL_LOG("glTexSubImage2D(unit %u tex %u, level %d, %d,%d %dx%d, format %#x, type %#x)", UNIT_TEX, l, x, y, w, h, f, ty);
+    k_glTexSubImage2D(t, l, x, y, w, h, f, ty, d);
+    glk_report("glTexSubImage2D", "%#x, %d, %d,%d %dx%d, format %#x, type %#x", t, l, x, y, w, h, f, ty);
+}
 static void (*k_glDrawElements)(unsigned, int, unsigned, const void *);
 static void c_glDrawElements(unsigned m, int n, unsigned ty, const void *i)
-{ k_glDrawElements(m, n, ty, i); glk_report("glDrawElements", "mode %#x, %d, type %#x, %p", m, n, ty, i); }
+{
+    k_glDrawElements(m, n, ty, i);
+    glk_report("glDrawElements", "mode %#x, %d, type %#x, %p", m, n, ty, i);
+    GL_LOG("glDrawElements(mode %#x, %d, type %#x, %p)", m, n, ty, i);
+}
+/* The game hands glDrawArrays plain arrays: attribute 0 is a corner of four floats, its texture position 24 bytes in. A
+ * small "pointer" is an offset into a buffer object, which cannot be read here. */
+static void gl_log_corners(unsigned m, int first, int n)
+{
+    const unsigned char *base = g_gl_attr[0].p;
+    int st = g_gl_attr[0].stride;
+    if ((uintptr_t)base < 0x10000 || g_gl_attr[0].type != 0x1406 /* GL_FLOAT */ || st < 32 || n <= 0 || n > 100000) return;
+    char b[600]; int o = 0;
+    float lo[2] = { 0, 0 }, hi[2] = { 0, 0 }; int bad = 0;
+    b[0] = 0;
+    for (int i = 0; i < n; i++) {
+        float v[8];
+        memcpy(v, base + (size_t)(first + i) * (size_t)st, sizeof v);
+        if (!(v[0] > -1e6f && v[0] < 1e6f && v[1] > -1e6f && v[1] < 1e6f)) bad++;
+        for (int k = 0; k < 2; k++) {
+            if (!i || v[k] < lo[k]) lo[k] = v[k];
+            if (!i || v[k] > hi[k]) hi[k] = v[k];
+        }
+        if (i < 6 && o < (int)sizeof(b) - 96)
+            o += snprintf(b + o, sizeof(b) - (size_t)o, " (%.2f,%.2f uv %.4f,%.4f)", v[0], v[1], v[6], v[7]);
+    }
+    tl_log_line("gl: corners fbo %u prog %u tex %u mode %#x n %d box (%.1f,%.1f)-(%.1f,%.1f), %d not finite or huge:%s",
+                g_gl_fbo, g_gl_prog, g_gl_tex[0], m, n, lo[0], lo[1], hi[0], hi[1], bad, b);
+}
 static void (*k_glDrawArrays)(unsigned, int, int);
-static void c_glDrawArrays(unsigned m, int f, int n) { k_glDrawArrays(m, f, n); glk_report("glDrawArrays", "mode %#x, %d, %d", m, f, n); }
+static void c_glDrawArrays(unsigned m, int f, int n)
+{
+    static int corners = -1;
+    if (corners < 0) corners = getenv("TL_GL_VERT") && atoi(getenv("TL_GL_VERT")) ? 1 : 0;
+    if (corners && gl_log_now()) gl_log_corners(m, f, n);
+    k_glDrawArrays(m, f, n);
+    glk_report("glDrawArrays", "mode %#x, %d, %d", m, f, n);
+    GL_LOG("glDrawArrays(mode %#x, %d, %d)", m, f, n);
+}
 static void (*k_glUseProgram)(unsigned);
-static void c_glUseProgram(unsigned p) { k_glUseProgram(p); glk_report("glUseProgram", "%u", p); }
+static void c_glUseProgram(unsigned p) { g_gl_prog = p; k_glUseProgram(p); glk_report("glUseProgram", "%u", p); GL_LOG("glUseProgram(%u)", p); }
+static void (*k_glActiveTexture)(unsigned);
+static void c_glActiveTexture(unsigned t) { g_gl_unit = (t - 0x84C0u /* GL_TEXTURE0 */) & 7; k_glActiveTexture(t); GL_LOG("glActiveTexture(unit %u)", t - 0x84C0u); }
 static void (*k_glBindTexture)(unsigned, unsigned);
-static void c_glBindTexture(unsigned t, unsigned x) { k_glBindTexture(t, x); glk_report("glBindTexture", "%#x, %u", t, x); }
+static void c_glBindTexture(unsigned t, unsigned x)
+{
+    if (t == 0x0DE1 /* GL_TEXTURE_2D */) g_gl_tex[g_gl_unit] = x;
+    k_glBindTexture(t, x);
+    glk_report("glBindTexture", "%#x, %u", t, x);
+    GL_LOG("glBindTexture(%#x, %u)", t, x);
+}
+static void (*k_glBindFramebuffer)(unsigned, unsigned);
+static void c_glBindFramebuffer(unsigned t, unsigned f) { g_gl_fbo = f; k_glBindFramebuffer(t, f); GL_LOG("glBindFramebuffer(%#x, %u)", t, f); }
 static void (*k_glFramebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int);
-static void c_glFramebufferTexture2D(unsigned a, unsigned b, unsigned c, unsigned d, int e) { k_glFramebufferTexture2D(a, b, c, d, e); glk_report("glFramebufferTexture2D", "%#x, %#x, %#x, %u, %d", a, b, c, d, e); }
+static void c_glFramebufferTexture2D(unsigned a, unsigned b, unsigned c, unsigned d, int e)
+{
+    k_glFramebufferTexture2D(a, b, c, d, e);
+    glk_report("glFramebufferTexture2D", "%#x, %#x, %#x, %u, %d", a, b, c, d, e);
+    GL_LOG("glFramebufferTexture2D(%#x, %#x, %#x, %u, %d)", a, b, c, d, e);
+}
+static void (*k_glViewport)(int, int, int, int);
+static void c_glViewport(int x, int y, int w, int h) { k_glViewport(x, y, w, h); GL_LOG("glViewport(%d,%d %dx%d)", x, y, w, h); }
+static void (*k_glScissor)(int, int, int, int);
+static void c_glScissor(int x, int y, int w, int h) { k_glScissor(x, y, w, h); GL_LOG("glScissor(%d,%d %dx%d)", x, y, w, h); }
+static void (*k_glClear)(unsigned);
+static void c_glClear(unsigned m) { k_glClear(m); GL_LOG("glClear(%#x)", m); }
+static void (*k_glEnable)(unsigned);
+static void c_glEnable(unsigned c) { k_glEnable(c); GL_LOG("glEnable(%#x)", c); }
+static void (*k_glDisable)(unsigned);
+static void c_glDisable(unsigned c) { k_glDisable(c); GL_LOG("glDisable(%#x)", c); }
+static void (*k_glBlendFunc)(unsigned, unsigned);
+static void c_glBlendFunc(unsigned a, unsigned b) { k_glBlendFunc(a, b); GL_LOG("glBlendFunc(%#x, %#x)", a, b); }
 static const struct { const char *name; void *wrap; void **real; } k_check[] = {
 #define CHECK(n) { #n, (void *)c_##n, (void **)&k_##n }
     CHECK(glCompressedTexImage2D), CHECK(glTexImage2D), CHECK(glTexSubImage2D), CHECK(glDrawElements), CHECK(glDrawArrays),
-    CHECK(glUseProgram), CHECK(glBindTexture), CHECK(glFramebufferTexture2D),
+    CHECK(glUseProgram), CHECK(glActiveTexture), CHECK(glBindTexture), CHECK(glBindFramebuffer), CHECK(glFramebufferTexture2D),
+    CHECK(glViewport), CHECK(glScissor), CHECK(glClear), CHECK(glEnable), CHECK(glDisable), CHECK(glBlendFunc),
 #undef CHECK
 };
 static void *glk_wrap(const char *name, void *real)
 {
-    static int on = -1;
-    if (on < 0) on = getenv("TL_GL_CHECK") && atoi(getenv("TL_GL_CHECK")) ? 1 : 0;
-    if (!on || !real) return real;
-    if (!k_glGetError && a_eglGetProcAddress) k_glGetError = (unsigned (*)(void))a_eglGetProcAddress("glGetError");
+    static int check = -1, log = -1;
+    if (check < 0) check = getenv("TL_GL_CHECK") && atoi(getenv("TL_GL_CHECK")) ? 1 : 0;
+    if (log < 0) log = getenv("TL_GL_LOG") && atoi(getenv("TL_GL_LOG")) ? 1 : 0;
+    if ((!check && !log) || !real) return real;
+    /* only the check may ask for errors: asking takes them away from the game */
+    if (check && !k_glGetError && a_eglGetProcAddress) k_glGetError = (unsigned (*)(void))a_eglGetProcAddress("glGetError");
     for (size_t i = 0; i < sizeof(k_check) / sizeof(k_check[0]); i++)
         if (!strcmp(k_check[i].name, name)) { *k_check[i].real = real; return k_check[i].wrap; }
     return real;

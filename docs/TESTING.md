@@ -40,6 +40,8 @@ What it sets (you can set these yourself when running the binary by hand):
 | `TL_PVZ2_UPDATES=1` | start the updater (Sparkle) in a background test; it otherwise stays off there. Use a test bundle ID. |
 | `TL_PVZ2_OBB_URLS` | where a slim build downloads the OBB from (space-separated; e.g. a local server) |
 | `TL_PVZ2_SAFE_INSETS=l,r,t,b` | pretend the screen has a cutout, in surface pixels (an iPhone 16 Pro's island on the 1748x804 test surface: `124,124,0,0`) |
+| `TL_GL_LOG=1`, `TL_GL_LOG_AFTER=s`, `TL_GL_LOG_FOR=s`, `TL_GL_VERT=1` | log the GL calls of a time window with their arguments, and the corners they draw ([TROUBLESHOOTING-PLAYBOOK.md](TROUBLESHOOTING-PLAYBOOK.md)) |
+| `TL_EVENTS_PROBE=1` | Linux only: log what each Travel Log pane asks for and which quests and cards it gets |
 
 Launch arguments after `--` override the app's settings for that run only, without changing them:
 `-resizeMode Fixed|Adapt`, `-fixedAspect display|game|16:9|...`, `-renderSharp YES|NO`,

@@ -40,6 +40,7 @@
 #include <strings.h>
 #ifdef __linux__
 #include <sys/vfs.h>               /* statfs: Darwin carries it in sys/mount.h, Linux in its own header */
+#include <sys/mman.h>              /* mincore, for the Travel Log probe */
 #else
 #include <sys/mount.h>
 #endif
@@ -81,6 +82,9 @@ void *tl_jni_native_host(const char *cls, const char *name, const char *sig);
 #define tl_jni_native(c, n, s) tl_jni_native_host((c), (n), (s))
 #define GUEST_FN(p, sig) ((p) ? tl_x64_host_fn((uint64_t)(uintptr_t)(p), (sig)) : NULL)
 static void clip_shortcut_install(tl_lib *rfl);
+#if defined(__linux__)
+static void events_probe_install(tl_lib *rfl);
+#endif
 #else
 #define GUEST_FN(p, sig) ((void *)(p))
 #endif
@@ -2812,6 +2816,9 @@ bool tl_pvz2_start(const tl_ga_config *cfg)
         if (rfl) tl_ld_init(rfl);
 #if defined(__x86_64__)
         if (rfl) clip_shortcut_install(rfl);
+#if defined(__linux__)
+        if (rfl && getenv("TL_EVENTS_PROBE")) events_probe_install(rfl);
+#endif
 #endif
     }
     if (getenv("TL_PVZ2_PROBE")) {
@@ -3017,6 +3024,124 @@ static void clip_shortcut_install(tl_lib *rfl)
     g_clip_game = (clip_draw_fn)GUEST_FN((void *)(uintptr_t)g_clip_trampoline, "vlll");
     tl_log_line("pvz2: the polygon trimming shortcut is in (game code at %#llx)", (unsigned long long)g_clip_trampoline);
 }
+
+#if defined(__linux__)
+/*
+ * TL_EVENTS_PROBE=1: says what each pane of the Travel Log is asked to show and what it finds, by hooking the game's own
+ * code. On 2026-12-23 it settled why EVENTS is blank, which reading had not: the pane asks for "LTEReplay" quests and the
+ * player has none. It is also the pattern for the next probe: A64HookFunction on a game address, a wrapper of ours
+ * (tl_x64_export with the call's signature), and the trampoline it returns to call the game's code
+ * (docs/TROUBLESHOOTING-PLAYBOOK.md). Off, it costs one getenv at start-up.
+ */
+#define GUEST_LOG_BUILD_PANE  0xd87050    /* (pane, ?): looks the pane's quest categories up and builds the cards */
+#define GUEST_LOG_FINISH_PANE 0xd87528    /* (pane): called for every pane right after the build */
+#define GUEST_LOG_ADD_CARD    0xd88e98    /* (pane, ...): one quest card */
+#define GUEST_QUEST_OF_ENTRY  0x14ede00   /* the quest behind a registry entry */
+static uint64_t g_ev_tramp[4];
+static void (*g_ev_build)(void *, void *);
+static void (*g_ev_finish)(void *);
+static void (*g_ev_card)(void *, void *, void *, void *, void *, void *);
+static void *(*g_ev_quest)(void *, void *);
+static bool g_ev_building;
+
+/* The probe follows pointers it only guesses at, so it asks the kernel first; safe_read just copies on Linux. */
+static bool ev_mapped(uint64_t p, size_t n)
+{
+    if (!p || n > (size_t)1 << 24) return false;
+    for (uint64_t x = p & ~(uint64_t)4095; x < p + n; x += 4096) {
+        unsigned char v = 0;
+        if (mincore((void *)(uintptr_t)x, 4096, &v) != 0) return false;
+    }
+    return true;
+}
+
+/* A libc++ std::string of the guest: short ones sit in the object, long ones behind a pointer. Empty when the bytes are not
+ * printable text: any memory looks like a string of some length. */
+static void ev_string(uint64_t at, char *out, size_t cap)
+{
+    uint8_t b[24]; uint64_t p = at + 1, len;
+    out[0] = 0;
+    if (!at || !ev_mapped(at, sizeof b)) return;
+    memcpy(b, (const void *)(uintptr_t)at, sizeof b);
+    len = b[0] >> 1;
+    if (b[0] & 1) { memcpy(&len, b + 8, 8); memcpy(&p, b + 16, 8); }
+    if (len >= cap) len = cap - 1;
+    if (!len || !ev_mapped(p, len)) return;
+    memcpy(out, (const void *)(uintptr_t)p, len);
+    out[len] = 0;
+    for (uint64_t i = 0; i < len; i++)
+        if (out[i] < ' ' || out[i] > '~') { out[0] = 0; return; }    /* not a string after all */
+}
+
+static void ev_log_pane(const char *when, void *pane)
+{
+    uint64_t p = (uint64_t)(uintptr_t)pane, beg = 0, end = 0;
+    char line[1600]; int k = 0;
+    if (!ev_mapped(p, 0x1b0)) { tl_log_line("evprobe: %s pane=%p unreadable", when, pane); return; }
+    memcpy(&beg, (const uint8_t *)pane + 0x128, 8);
+    memcpy(&end, (const uint8_t *)pane + 0x130, 8);
+    line[0] = 0;
+    for (uint64_t s = beg; s && s + 24 <= end && k < (int)sizeof(line) - 140; s += 24) {
+        char name[128];
+        ev_string(s, name, sizeof name);
+        k += snprintf(line + k, sizeof(line) - (size_t)k, " [%s]", name);
+    }
+    tl_log_line("evprobe: %s pane=%p 1a1=%u 1a2=%u categories:%s", when, pane, ((const uint8_t *)pane)[0x1a1], ((const uint8_t *)pane)[0x1a2], line);
+}
+
+static void ev_wrap_build(void *pane, void *a1)
+{
+    ev_log_pane("before build", pane);
+    g_ev_building = true;
+    g_ev_build(pane, a1);
+    g_ev_building = false;
+    ev_log_pane("after build", pane);
+}
+
+static void ev_wrap_finish(void *pane)
+{
+    ev_log_pane("finish", pane);
+    g_ev_finish(pane);
+}
+
+static void ev_wrap_card(void *pane, void *a1, void *a2, void *a3, void *a4, void *a5)
+{
+    tl_log_line("evprobe: card pane=%p", pane);
+    g_ev_card(pane, a1, a2, a3, a4, a5);
+}
+
+static void *ev_wrap_quest(void *a, void *b)
+{
+    void *q = g_ev_quest(a, b);
+    if (g_ev_building && ev_mapped((uint64_t)(uintptr_t)q, 0x168)) {
+        char category[128];
+        ev_string((uint64_t)(uintptr_t)q + 0x150, category, sizeof category);
+        if (category[0]) tl_log_line("evprobe: quest of category \"%s\"", category);
+    }
+    return q;
+}
+
+static void events_probe_install(tl_lib *rfl)
+{
+    typedef void (*hook_fn)(void *, void *, void *);
+    hook_fn hook = (hook_fn)GUEST_FN(tl_ld_sym(rfl, "A64HookFunction"), "vlll");
+    static const struct { uint64_t at; const char *name, *sig; void *wrap; void **game; } T[4] = {
+        { GUEST_LOG_BUILD_PANE,  "probe: build pane",  "vll", (void *)ev_wrap_build, (void **)&g_ev_build },
+        { GUEST_LOG_FINISH_PANE, "probe: finish pane", "vl", (void *)ev_wrap_finish, (void **)&g_ev_finish },
+        { GUEST_LOG_ADD_CARD,    "probe: add card",    "vllllll", (void *)ev_wrap_card, (void **)&g_ev_card },
+        { GUEST_QUEST_OF_ENTRY,  "probe: quest",       "lll", (void *)ev_wrap_quest, (void **)&g_ev_quest },
+    };
+    for (int i = 0; i < 4; i++) {
+        void *site = guest_code(T[i].at);
+        uint64_t mine = tl_x64_export(T[i].name, T[i].wrap, T[i].sig);
+        if (!hook || !site || !mine) { tl_log_line("evprobe: %s is not installed", T[i].name); continue; }
+        hook(site, (void *)(uintptr_t)mine, &g_ev_tramp[i]);
+        /* set long before a player can open the Travel Log, which is what calls the wrappers */
+        *T[i].game = GUEST_FN((void *)(uintptr_t)g_ev_tramp[i], T[i].sig);
+        tl_log_line("evprobe: %s at %#llx, back to the game at %#llx", T[i].name, (unsigned long long)T[i].at, (unsigned long long)g_ev_tramp[i]);
+    }
+}
+#endif
 #endif
 /* The seed tray and the shovel, in the surface's own space, and where they came
  * from. The host asks for a shortcut's position; this is what it answers with. */

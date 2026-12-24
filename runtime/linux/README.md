@@ -47,6 +47,9 @@ the same way Windows' do (`runtime/win/x64/` is the shape; the Linux glue is a l
   `husk-tl-cdn-linux.c` is the live client.
 - `tl-linux-compat.c` — the Linux implementations of the Darwin calls the runtime makes that
   Linux answers differently (the role `runtime/win/tl-win-compat.c` plays for Windows).
+- `debug/`: tools for finding faults, not part of the build. `run.sh` (one test run on a fresh copy of a
+  save, in an invisible compositor) and `rton.py` (reads the game's RTON files). How to use them:
+  `docs/TROUBLESHOOTING-PLAYBOOK.md`.
 - `compat/` — the headers the runtime includes that Linux does not carry, in the same shape as
   `runtime/win/compat/`: `linux-compat.h` (force-included by `cc.sh`; the thread-name,
   thread-id, condvar, stack and clock shims), `crt_externs.h`, `sys/sysctl.h`,
